@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" role="img" aria-label="Nightlife &amp; Parties">
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#2e1065"/><stop offset="1" stop-color="#22d3ee"/>
+  </linearGradient></defs>
+  <rect width="800" height="500" fill="url(#bg)"/>
+  <circle cx="650" cy="90" r="160" fill="#9333ea" opacity="0.5"/>
+  <g transform="translate(320,150) scale(1.6)" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" opacity="0.95">
+    <path d="M35 25 65 50 35 75V25zm30 0h12v50H65"/>
+  </g>
+  <text x="400" y="430" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="34" font-weight="700" fill="#ffffff">Nightlife &amp; Parties</text>
+</svg>

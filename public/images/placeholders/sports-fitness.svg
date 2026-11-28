@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" role="img" aria-label="Sports &amp; Fitness">
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#064e3b"/><stop offset="1" stop-color="#a3e635"/>
+  </linearGradient></defs>
+  <rect width="800" height="500" fill="url(#bg)"/>
+  <circle cx="650" cy="90" r="160" fill="#10b981" opacity="0.5"/>
+  <g transform="translate(320,150) scale(1.6)" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" opacity="0.95">
+    <path d="M50 20a30 30 0 1 0 0 60 30 30 0 0 0 0-60zm0 12c-8 6-8 30 0 36m0-36c8 6 8 30 0 36M22 50h56M28 32c14 10 30 10 44 0M28 68c14-10 30-10 44 0"/>
+  </g>
+  <text x="400" y="430" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="34" font-weight="700" fill="#ffffff">Sports &amp; Fitness</text>
+</svg>

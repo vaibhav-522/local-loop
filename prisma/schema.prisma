@@ -1,0 +1,355 @@
+// LocalLoop — Prisma schema (PostgreSQL)
+// Money is always integer minor units (paise for INR). Never floats.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// =============================== Enums ===============================
+
+enum UserRole {
+  CUSTOMER
+  ORGANIZER
+  ADMIN
+}
+
+enum EventStatus {
+  DRAFT
+  SUBMITTED
+  PUBLISHED
+  REJECTED
+  UNPUBLISHED
+  CANCELLED
+}
+
+enum BookingStatus {
+  PENDING
+  AWAITING_PAYMENT
+  CONFIRMED
+  CANCELLED
+  EXPIRED
+  FAILED
+}
+
+enum TicketStatus {
+  ISSUED
+  CHECKED_IN
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentMode {
+  SIMULATED
+}
+
+// =============================== Core ===============================
+
+model User {
+  id             String    @id @default(cuid())
+  name           String
+  email          String    @unique
+  // better-auth core field + spec-required date variant (kept in sync by a
+  // database hook in src/lib/auth.ts whenever verification completes).
+  emailVerified  Boolean   @default(false)
+  emailVerifiedAt DateTime?
+  // Mirror of the credential hash better-auth stores in Account.password
+  // (kept in sync by a database hook; verification always goes through
+  // better-auth's Account.password path). Never exposed to any client.
+  passwordHash   String?
+  image          String?
+  phone          String?
+  role           UserRole  @default(CUSTOMER)
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  events       Event[]              @relation("OrganizerEvents")
+  bookings     Booking[]
+  auditLogs    AuditLog[]
+  sessions     Session[]
+  accounts     Account[]
+
+  @@index([role])
+}
+
+model Category {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?
+  imageUrl    String?
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  events Event[]
+
+  @@index([isActive, sortOrder])
+}
+
+model Event {
+  id                 String      @id @default(cuid())
+  organizerId        String
+  categoryId         String
+  title              String
+  slug               String      @unique
+  summary            String
+  description        String
+  posterUrl          String
+  venueName          String
+  address            String
+  city               String
+  postalCode         String?
+  latitude           Float?
+  longitude          Float?
+  timezone           String      @default("Asia/Kolkata")
+  startAt            DateTime
+  endAt              DateTime
+  ageRestriction     String?
+  accessibilityInfo  String?
+  cancellationPolicy String
+  status             EventStatus @default(DRAFT)
+  rejectionReason    String?
+  isFeatured         Boolean     @default(false)
+  // Denormalized cheapest active ticket price (integer paise), maintained by
+  // src/modules/events/min-price.ts whenever ticket types change. Lets the
+  // DB sort/filter by price efficiently (Prisma cannot order by a relation
+  // aggregate). 0 = has a free option.
+  minPriceMinor      Int         @default(0)
+  publishedAt        DateTime?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  organizer  User        @relation("OrganizerEvents", fields: [organizerId], references: [id], onDelete: Restrict)
+  category   Category    @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  images     EventImage[]
+  ticketTypes TicketType[]
+  bookings   Booking[]
+
+  @@index([status, startAt])
+  @@index([status, isFeatured])
+  @@index([status, minPriceMinor])
+  @@index([city])
+  @@index([categoryId, status])
+  @@index([organizerId, status])
+}
+
+model EventImage {
+  id       String @id @default(cuid())
+  eventId  String
+  imageUrl String
+  altText  String?
+  sortOrder Int    @default(0)
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId, sortOrder])
+}
+
+model TicketType {
+  id              String   @id @default(cuid())
+  eventId         String
+  name            String
+  description     String?
+  priceMinor      Int
+  currency        String   @default("INR")
+  totalInventory  Int
+  soldCount       Int      @default(0)
+  reservedCount   Int      @default(0)
+  minPerOrder     Int      @default(1)
+  maxPerOrder     Int      @default(10)
+  salesStartAt    DateTime
+  salesEndAt      DateTime
+  isActive        Boolean  @default(true)
+  sortOrder       Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  event        Event         @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  bookingItems BookingItem[]
+
+  @@index([eventId, isActive])
+}
+
+model Booking {
+  id                String        @id @default(cuid())
+  bookingReference  String        @unique
+  idempotencyKey    String        @unique
+  userId            String?
+  customerName      String
+  customerEmail     String
+  customerPhone     String?
+  eventId           String
+  status            BookingStatus @default(PENDING)
+  currency          String        @default("INR")
+  subtotalMinor     Int           @default(0)
+  feeMinor          Int           @default(0)
+  taxMinor          Int           @default(0)
+  discountMinor     Int           @default(0)
+  totalMinor        Int           @default(0)
+  cancelReason      String?
+  expiresAt         DateTime?
+  confirmedAt       DateTime?
+  cancelledAt       DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  user    User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  event   Event    @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  items   BookingItem[]
+  payments Payment[]
+  history BookingStatusHistory[]
+
+  @@index([userId, createdAt])
+  @@index([eventId, status])
+  @@index([status, expiresAt])
+  @@index([customerEmail])
+}
+
+model BookingItem {
+  id                String @id @default(cuid())
+  bookingId         String
+  ticketTypeId      String
+  // Booking-time snapshots — later ticket edits never rewrite history.
+  ticketNameSnapshot String
+  unitPriceMinor     Int
+  quantity           Int
+  lineTotalMinor     Int
+
+  booking    Booking    @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  ticketType TicketType @relation(fields: [ticketTypeId], references: [id], onDelete: Restrict)
+  tickets    Ticket[]
+
+  @@index([bookingId])
+  @@index([ticketTypeId])
+}
+
+model Ticket {
+  id             String       @id @default(cuid())
+  bookingItemId  String
+  ticketCode     String       @unique
+  status         TicketStatus @default(ISSUED)
+  checkedInAt    DateTime?
+  checkedInById  String?
+  createdAt      DateTime     @default(now())
+
+  bookingItem BookingItem @relation(fields: [bookingItemId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+}
+
+model Payment {
+  id                   String        @id @default(cuid())
+  bookingId            String
+  provider             String        @default("simulation")
+  mode                 PaymentMode   @default(SIMULATED)
+  amountMinor          Int
+  currency             String        @default("INR")
+  status               PaymentStatus @default(PENDING)
+  transactionReference String        @unique
+  failureReason        String?
+  simulatedResponse    Json?
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@index([bookingId, status])
+  @@index([status, createdAt])
+}
+
+model BookingStatusHistory {
+  id             String        @id @default(cuid())
+  bookingId      String
+  previousStatus BookingStatus?
+  newStatus      BookingStatus
+  reason         String?
+  actorId        String?
+  createdAt      DateTime      @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId, createdAt])
+}
+
+model PlatformSetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([entityType, entityId])
+}
+
+// ===================== Auth (better-auth tables) =====================
+
+model Session {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  expiresAt DateTime
+  ipAddress String?
+  userAgent String?
+  userId    String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Account {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  userId                String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String? // credential hash (bcrypt) — never exposed
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+}
