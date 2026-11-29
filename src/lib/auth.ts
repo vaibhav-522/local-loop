@@ -20,6 +20,17 @@ export const auth = betterAuth({
     enabled: true,
     minPasswordLength: 8,
     autoSignIn: true,
+    // Simulated email delivery (no real mailer in this prototype).
+    // In development the reset link is logged to the server console so the
+    // flow can be exercised end-to-end; in production swap this for a real
+    // transactional email provider (Resend, SES, Postmark, …).
+    sendResetPassword: async ({ user, url }) => {
+      if (env.NODE_ENV !== 'production') {
+        console.info(
+          `[auth] Password reset link for ${user.email}:\n  ${url}`,
+        );
+      }
+    },
   },
   session: {
     expiresIn: 60 * 60 * 24 * 7, // 7 days

@@ -755,11 +755,15 @@ async function main(): Promise<void> {
         where: { userId: user.id, providerId: 'credential' },
       });
       if (account) {
-        await prisma.account.update({ where: { id: account.id }, data: { password: passwordHash } });
+        // better-auth matches credential accounts by accountId === user.id.
+        await prisma.account.update({
+          where: { id: account.id },
+          data: { accountId: user.id, password: passwordHash },
+        });
       } else {
         await prisma.account.create({
           data: {
-            accountId: a.email,
+            accountId: user.id,
             providerId: 'credential',
             userId: user.id,
             password: passwordHash,

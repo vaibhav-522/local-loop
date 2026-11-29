@@ -27,9 +27,9 @@ export const forgotPasswordSchema = z.object({
   email: emailSchema,
 });
 
-export const resetPasswordSchema = z
+/** Form-only schema used by the /reset-password page (token comes from the URL). */
+export const resetPasswordFormSchema = z
   .object({
-    token: z.string().min(10),
     password: passwordSchema,
     confirmPassword: z.string(),
   })
@@ -37,6 +37,7 @@ export const resetPasswordSchema = z
     message: 'Passwords do not match.',
     path: ['confirmPassword'],
   });
+export type ResetPasswordFormValues = z.infer<typeof resetPasswordFormSchema>;
 
 export const profileUpdateSchema = z.object({
   name: nameSchema,
