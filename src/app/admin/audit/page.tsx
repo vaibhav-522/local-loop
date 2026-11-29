@@ -1,10 +1,12 @@
 import type { Metadata } from 'next';
+import { requireAdminPage } from '@/lib/page-guards';
 import { prisma } from '@/lib/prisma';
 import { DateTimeDisplay } from '@/components/ui/date-time-display';
 
 export const metadata: Metadata = { title: 'Audit log' };
 
 export default async function AdminAuditPage() {
+  await requireAdminPage();
   const logs = await prisma.auditLog.findMany({
     orderBy: { createdAt: 'desc' },
     take: 200,

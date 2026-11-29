@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { requireAdminPage } from '@/lib/page-guards';
 import { prisma } from '@/lib/prisma';
 import { SettingsForm } from '@/components/admin/settings-form';
 
@@ -17,6 +18,7 @@ const KEYS = [
 ];
 
 export default async function AdminSettingsPage() {
+  await requireAdminPage();
   const rows = await prisma.platformSetting.findMany({
     where: { key: { in: KEYS } },
     orderBy: { key: 'asc' },

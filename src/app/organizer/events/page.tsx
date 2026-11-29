@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { requirePageRole } from '@/lib/page-guards';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { getSessionUser } from '@/lib/auth';
@@ -10,6 +11,7 @@ import { Button } from '@/components/ui/button';
 export const metadata: Metadata = { title: 'My events' };
 
 export default async function OrganizerEventsPage() {
+  await requirePageRole('ORGANIZER');
   const user = await getSessionUser();
   if (!user) redirect('/login?next=/organizer/events');
 

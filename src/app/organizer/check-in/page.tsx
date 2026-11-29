@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { requirePageRole } from '@/lib/page-guards';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { getSessionUser } from '@/lib/auth';
@@ -13,6 +14,7 @@ export default async function CheckInPage({
 }: {
   searchParams: Promise<{ event?: string }>;
 }) {
+  await requirePageRole('ORGANIZER');
   const user = await getSessionUser();
   if (!user) redirect('/login?next=/organizer/check-in');
 

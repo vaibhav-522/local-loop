@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { requirePageRole } from '@/lib/page-guards';
 import Link from 'next/link';
 import { CalendarPlus, ScanLine } from 'lucide-react';
 import { getSessionUser } from '@/lib/auth';
@@ -10,6 +11,7 @@ import { DateTimeDisplay } from '@/components/ui/date-time-display';
 export const metadata: Metadata = { title: 'Organizer dashboard' };
 
 export default async function OrganizerHomePage() {
+  await requirePageRole('ORGANIZER');
   const user = (await getSessionUser())!;
 
   const [events, checkedIn, totalTickets] = await Promise.all([

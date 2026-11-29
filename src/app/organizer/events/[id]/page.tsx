@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { requirePageRole } from '@/lib/page-guards';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { getSessionUser } from '@/lib/auth';
@@ -18,6 +19,7 @@ export default async function EditEventPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
+  await requirePageRole('ORGANIZER');
   const user = await getSessionUser();
   if (!user) redirect('/login?next=/organizer');
   const { id } = await params;

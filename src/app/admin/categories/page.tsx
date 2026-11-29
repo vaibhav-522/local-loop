@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { requireAdminPage } from '@/lib/page-guards';
 import { prisma } from '@/lib/prisma';
 import { CategoryForm } from '@/components/admin/category-form';
 import { StatusBadge } from '@/components/events/status-badge';
@@ -6,6 +7,7 @@ import { StatusBadge } from '@/components/events/status-badge';
 export const metadata: Metadata = { title: 'Categories' };
 
 export default async function AdminCategoriesPage() {
+  await requireAdminPage();
   const categories = await prisma.category.findMany({
     orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
     select: {

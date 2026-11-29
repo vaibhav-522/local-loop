@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { requirePageRole } from '@/lib/page-guards';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { getSessionUser } from '@/lib/auth';
@@ -9,6 +10,7 @@ import { CurrencyDisplay } from '@/components/ui/currency-display';
 export const metadata: Metadata = { title: 'Organizer bookings' };
 
 export default async function OrganizerBookingsPage() {
+  await requirePageRole('ORGANIZER');
   const user = await getSessionUser();
   if (!user) redirect('/login?next=/organizer/bookings');
   const bookings = await listOrganizerBookings();

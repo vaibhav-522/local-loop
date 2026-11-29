@@ -1,10 +1,12 @@
 import type { Metadata } from 'next';
+import { requireAdminPage } from '@/lib/page-guards';
 import { prisma } from '@/lib/prisma';
 import { UserAdminForm } from '@/components/admin/user-admin-form';
 
 export const metadata: Metadata = { title: 'Users' };
 
 export default async function AdminUsersPage() {
+  await requireAdminPage();
   const users = await prisma.user.findMany({
     orderBy: { createdAt: 'asc' },
     select: {

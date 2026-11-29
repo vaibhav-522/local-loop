@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { requireAdminPage } from '@/lib/page-guards';
 import Link from 'next/link';
 import { prisma } from '@/lib/prisma';
 import { StatusBadge } from '@/components/events/status-badge';
@@ -8,6 +9,7 @@ import { ModerationForm } from '@/components/admin/moderation-form';
 export const metadata: Metadata = { title: 'Event moderation' };
 
 export default async function ModerationPage() {
+  await requireAdminPage();
   const events = await prisma.event.findMany({
     where: { status: { in: ['SUBMITTED', 'REJECTED', 'UNPUBLISHED', 'PUBLISHED'] } },
     orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],

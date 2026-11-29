@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { requirePageRole } from '@/lib/page-guards';
 import { getSessionUser } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { EventForm } from '@/components/organizer/event-form';
@@ -6,6 +7,7 @@ import { EventForm } from '@/components/organizer/event-form';
 export const metadata: Metadata = { title: 'New event' };
 
 export default async function NewEventPage() {
+  await requirePageRole('ORGANIZER');
   await getSessionUser(); // guarded by the organizer layout
   const categories = await prisma.category.findMany({
     where: { isActive: true },

@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { requireAdminPage } from '@/lib/page-guards';
 import Link from 'next/link';
 import { prisma } from '@/lib/prisma';
 import { CurrencyDisplay } from '@/components/ui/currency-display';
@@ -8,6 +9,7 @@ import { Button } from '@/components/ui/button';
 export const metadata: Metadata = { title: 'Admin dashboard' };
 
 export default async function AdminHomePage() {
+  await requireAdminPage();
   const [users, events, bookings, revenue, categories, auditCount] = await Promise.all([
     prisma.user.count(),
     prisma.event.count(),
