@@ -44,10 +44,7 @@ export const profileUpdateSchema = z.object({
   phone: z
     .string()
     .trim()
-    .regex(/^[+0-9()\-\s]{7,20}$/, 'Enter a valid phone number.')
-    .optional()
-    .or(z.literal(''))
-    .transform((v) => (v === '' ? undefined : v)),
+    .refine((v) => v === '' || /^[+0-9()\-\s]{7,20}$/.test(v), 'Enter a valid phone number.'),
 });
 
 /** Admin user management. Role changes are server-side only. */
