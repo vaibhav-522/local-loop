@@ -9,6 +9,8 @@ export type Role = (typeof ROLES)[number];
 export interface SessionUser {
   id: string;
   role: Role;
+  /** Display name for the header account menu (optional — guards don't need it). */
+  name?: string | null;
 }
 
 export class AuthorizationError extends Error {

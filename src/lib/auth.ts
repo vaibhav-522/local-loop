@@ -8,7 +8,7 @@ import type { Role, SessionUser } from '@/lib/permissions';
 /**
  * better-auth instance (spec §13 — maintained auth library).
  * - credentials (email + password) with bcrypt-compatible hashes in Account.password
- * - signed HTTP-only session cookies, CSRF protection, built-in rate limiting
+ * - signed HTTP-only session cookies, CSRF protection, rate limiting in production
  * - role exposed to the session via additionalFields; every server mutation
  *   still re-checks the role against the database (see requireRole helpers)
  */
@@ -41,7 +41,10 @@ export const auth = betterAuth({
     },
   },
   rateLimit: {
-    enabled: true,
+    // Production-only: the e2e suite signs in through the real form many times
+    // from one IP within a minute, which trips better-auth's built-in sign-in
+    // rules (and would make tests flaky). Production keeps full protection.
+    enabled: env.NODE_ENV === 'production',
     window: 60,
     max: 20, // sensitive routes are additionally rate-limited in handlers
   },
@@ -121,5 +124,6 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   return {
     id: session.user.id,
     role: (role === 'ORGANIZER' || role === 'ADMIN' ? role : 'CUSTOMER') as Role,
+    name: session.user.name ?? null,
   };
 }

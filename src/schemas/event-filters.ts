@@ -32,8 +32,10 @@ export function parseEventFilters(
 ): EventFilters {
   const flat: Record<string, string> = {};
   for (const [k, v] of Object.entries(params)) {
-    if (typeof v === 'string') flat[k] = v;
-    else if (Array.isArray(v) && typeof v[0] === 'string') flat[k] = v[0];
+    // Empty strings come from GET forms submitting blank inputs (e.g. `from=`);
+    // treat them as "no filter" so optional date/number fields don't fail Zod.
+    if (typeof v === 'string' && v !== '') flat[k] = v;
+    else if (Array.isArray(v) && typeof v[0] === 'string' && v[0] !== '') flat[k] = v[0];
   }
   return eventFilterSchema.parse(flat);
 }

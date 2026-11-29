@@ -16,7 +16,7 @@ import { useSignOut } from '@/lib/auth-actions';
 export interface HeaderUser {
   id: string;
   role: 'CUSTOMER' | 'ORGANIZER' | 'ADMIN';
-  name?: string;
+  name?: string | null;
   email?: string;
 }
 

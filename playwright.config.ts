@@ -16,6 +16,10 @@ export default defineConfig({
     baseURL: process.env.PLAYWRIGHT_BASE_URL ?? 'http://localhost:3000',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
+    // Use the locally installed Google Chrome: the Playwright CDN is not
+    // reachable from this machine, so the bundled Chromium cannot be
+    // downloaded. System Chrome satisfies the same Chromium protocol.
+    channel: 'chrome',
   },
   projects: [
     {
