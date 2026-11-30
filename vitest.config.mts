@@ -13,6 +13,10 @@ export default defineConfig({
     exclude: ['tests/e2e/**', 'node_modules/**'],
     environment: 'node',
     globals: false,
+    setupFiles: ['tests/setup-env.ts'],
+    // Integration tests share one PostgreSQL and clean up by fixture prefix —
+    // run files sequentially so no worker can delete another's rows.
+    fileParallelism: false,
     testTimeout: 30_000,
     hookTimeout: 60_000,
   },

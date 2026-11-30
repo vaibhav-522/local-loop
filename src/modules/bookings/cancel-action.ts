@@ -35,8 +35,13 @@ export async function cancelBookingAction(input: {
   try {
     const result = await cancelBooking({
       bookingId: input.bookingId,
+      // The reference the user was shown must match the row we cancel.
+      expectedReference: input.bookingReference,
       reason: parsed.data.reason,
       actorId: user.id,
+      // Authorization lives inside the transaction, under the row lock:
+      // only the booking's owner (or an ADMIN) may cancel it.
+      actor: { id: user.id, role: user.role },
     });
     revalidatePath('/my-bookings');
     revalidatePath('/events/[slug]', 'page');

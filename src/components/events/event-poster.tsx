@@ -1,3 +1,5 @@
+'use client';
+
 import { cn } from '@/lib/utils';
 
 /**
@@ -29,6 +31,14 @@ export function EventPoster({
         alt={alt}
         loading={priority ? 'eager' : 'lazy'}
         decoding="async"
+        onError={(e) => {
+          // Missing/hostile posterUrl falls back to the checked-in placeholder
+          // instead of leaving a broken-image box.
+          const img = e.currentTarget;
+          if (!img.src.endsWith('/images/placeholders/default.svg')) {
+            img.src = '/images/placeholders/default.svg';
+          }
+        }}
         className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
       />
     </div>

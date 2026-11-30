@@ -3,14 +3,15 @@ import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { headers } from 'next/headers';
 import { prisma } from '@/lib/prisma';
 import { env } from '@/lib/env';
-import type { Role, SessionUser } from '@/lib/permissions';
+import { ROLES, type Role, type SessionUser } from '@/lib/permissions';
 
 /**
  * better-auth instance (spec §13 — maintained auth library).
  * - credentials (email + password) with bcrypt-compatible hashes in Account.password
  * - signed HTTP-only session cookies, CSRF protection, rate limiting in production
- * - role exposed to the session via additionalFields; every server mutation
- *   still re-checks the role against the database (see requireRole helpers)
+ * - `role` / `isActive` are declared with `input: false`: clients can never set them
+ * - getSessionUser() re-reads role and isActive from the database on every call
+ *   (the signed cookie cache is a session hint, never an authorization source)
  */
 export const auth = betterAuth({
   secret: env.AUTH_SECRET,
@@ -50,15 +51,20 @@ export const auth = betterAuth({
   },
   user: {
     additionalFields: {
+      // `input: false` removes the field from the sign-up/update payloads, so
+      // a crafted POST to /api/auth/sign-up/email can never grant ADMIN or flip
+      // account state (better-auth filters these server-side).
       role: {
         type: "string",
         defaultValue: "CUSTOMER",
         required: false,
+        input: false,
       },
       isActive: {
         type: "boolean",
         defaultValue: true,
         required: false,
+        input: false,
       },
       phone: {
         type: "string",
@@ -114,16 +120,30 @@ export async function getSession() {
 
 /**
  * Map the better-auth session to the flat SessionUser used by
- * lib/permissions guards. Reads role from the session first; callers
- * that mutate data should still confirm against the DB.
+ * lib/permissions guards.
+ *
+ * SECURITY: `role` and `isActive` are read from the DATABASE, not from the
+ * session — a 5-minute signed cookie cache must not keep a demoted or
+ * deactivated user authorized. Inactive accounts resolve to `null`, so they
+ * hit the same redirects/403s as signed-out visitors.
  */
 export async function getSessionUser(): Promise<SessionUser | null> {
   const session = await getSession();
   if (!session?.user) return null;
-  const role = (session.user as { role?: string }).role;
+
+  const account = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { role: true, isActive: true, name: true },
+  });
+  if (!account || !account.isActive) return null;
+
+  const role = (ROLES as readonly string[]).includes(account.role)
+    ? (account.role as Role)
+    : 'CUSTOMER';
+
   return {
     id: session.user.id,
-    role: (role === 'ORGANIZER' || role === 'ADMIN' ? role : 'CUSTOMER') as Role,
-    name: session.user.name ?? null,
+    role,
+    name: account.name ?? session.user.name ?? null,
   };
 }

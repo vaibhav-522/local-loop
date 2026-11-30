@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { getSessionUser } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
-import { requireOwner } from '@/lib/permissions';
+import { requireOwner, requireRole } from '@/lib/permissions';
 import { eventFormSchema, ticketTypeFormSchema } from '@/schemas/event';
 import { recomputeEventMinPrice } from '@/modules/events/min-price';
 
@@ -12,6 +12,8 @@ export interface ActionResult {
   error?: string;
   id?: string;
   slug?: string;
+  /** Optional success note shown to the organizer. */
+  message?: string;
 }
 
 function slugify(title: string): string {
@@ -25,7 +27,9 @@ function slugify(title: string): string {
 
 async function ownedEvent(eventId: string) {
   const user = await getSessionUser();
-  requireOwner(user, ''); // ensure organizer role first
+  // Role gate only — requireOwner() with an empty ownerId would compare the
+  // caller's id against '' and reject every organizer.
+  requireRole(user, 'ORGANIZER');
   const event = await prisma.event.findUnique({ where: { id: eventId } });
   if (!event) throw new Error('Event not found.');
   requireOwner(user, event.organizerId);
@@ -35,7 +39,12 @@ async function ownedEvent(eventId: string) {
 /** Create a DRAFT event owned by the current organizer. */
 export async function createEventAction(input: Record<string, unknown>): Promise<ActionResult> {
   const user = await getSessionUser();
-  requireOwner(user, '');
+  // Role-only check, returned (never thrown) so the client gets a clean error.
+  try {
+    requireRole(user, 'ORGANIZER');
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
 
   const parsed = eventFormSchema.safeParse(input);
   if (!parsed.success) {
@@ -94,8 +103,9 @@ export async function updateEventAction(
   eventId: string,
   input: Record<string, unknown>,
 ): Promise<ActionResult> {
+  let owner: Awaited<ReturnType<typeof ownedEvent>>;
   try {
-    await ownedEvent(eventId);
+    owner = await ownedEvent(eventId);
   } catch (err) {
     return { ok: false, error: (err as Error).message };
   }
@@ -128,9 +138,30 @@ export async function updateEventAction(
         cancellationPolicy: d.cancellationPolicy,
       },
     });
+
+    // A live event is approved content: date/venue/city changes must not slip
+    // past review. Editing a PUBLISHED event returns it to the admin queue.
+    let message: string | undefined;
+    if (owner.event.status === 'PUBLISHED') {
+      await prisma.event.update({ where: { id: eventId }, data: { status: 'SUBMITTED' } });
+      await prisma.auditLog.create({
+        data: {
+          actorId: owner.user.id,
+          action: 'EVENT_SUBMITTED',
+          entityType: 'Event',
+          entityId: eventId,
+          metadata: { reason: 'Live event edited — returned to review' },
+        },
+      });
+      message =
+        'Saved. Because this event is live, your changes were sent back to admin review.';
+      revalidatePath('/admin');
+      revalidatePath(`/events/${owner.event.slug}`);
+    }
+
     revalidatePath(`/organizer/events/${eventId}`);
     revalidatePath('/organizer');
-    return { ok: true, id: eventId };
+    return { ok: true, id: eventId, message };
   } catch (err) {
     console.error('updateEventAction:', err);
     return { ok: false, error: 'Could not update the event.' };

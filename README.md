@@ -94,8 +94,9 @@ Key invariants:
 
 - **Money is integer minor units (paise)** everywhere — never floats (`src/lib/money.ts`).
 - **All pricing is recomputed server-side** from stored ticket prices; the browser never sends amounts.
-- **Inventory holds** are created inside Prisma interactive transactions with `SELECT … FOR UPDATE` row locks; idempotency keys make retries safe.
-- **Auth on the server**: every mutation re-checks the session and role; page-level guards prevent RSC data leaks (see §12).
+- **Inventory holds** are created inside Prisma interactive transactions with `SELECT … FOR UPDATE` row locks; idempotency keys make retries safe. Expired holds are swept inside `createBooking` (under the ticket-row locks) and by the standalone `npm run release:holds` entry point.
+- **Auth on the server**: every mutation re-checks the session and role; page-level guards prevent RSC data leaks (see §12). `role`/`isActive` are declared `input: false` on better-auth additional fields and are **re-read from the database** in `getSessionUser()`; inactive accounts are treated as signed out.
+- **Mutations are race-safe**: booking rows are locked with `SELECT … FOR UPDATE`, status transitions use conditional `updateMany` row counts, and idempotency replays are bound to the booking they were created for.
 
 ---
 
@@ -129,8 +130,11 @@ npm run dev                   # http://localhost:3000
 Verify:
 
 ```bash
-npm run typecheck && npm run lint && npm test && npm run build
+npm run typecheck && npm run lint && npm run test:unit && npm run test:integration && npm run build
 ```
+
+> `npm run test:integration` needs a reachable PostgreSQL (`DATABASE_URL` from `.env`);
+> the unit suite runs offline.
 
 ---
 
@@ -192,7 +196,8 @@ Password-reset emails are **simulated**: in development the reset link is printe
 | `npm run build` / `npm start` | Production build / serve |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint (flat config, Next.js rules) |
-| `npm test` / `npm run test:watch` | Vitest run / watch |
+| `npm run test:unit` / `npm run test:integration` | Vitest — unit only / integration only |
+| `npm test` / `npm run test:watch` | Vitest run / watch (unit + integration) |
 | `npm run test:e2e` | Playwright (requires dev server running) |
 | `npm run db:generate` / `db:migrate` / `db:deploy` / `db:seed` / `db:reset` / `db:studio` | Prisma helpers |
 | `npm run release:holds` | Release expired PENDING/AWAITING_PAYMENT inventory holds |
@@ -299,12 +304,15 @@ Ticket availability shown to buyers subtracts `soldCount + reservedCount` plus t
 ## 19. Testing
 
 ```bash
-npm test              # Vitest — 46 unit tests (money, pricing, state machine, inventory, permissions, rate limit)
-npm run dev           # not required: Playwright reuses it, or starts it itself
-npm run test:e2e      # Playwright — 35 A–K specs × 2 projects (desktop + Pixel 7 mobile)
+npm run test:unit        # Vitest — unit tests (money, pricing, state machine, inventory, permissions, schemas, rate limit)
+npm run test:integration # Vitest — DB-backed tests (booking, cancel, hold, payment, organizer authorization)
+npm run dev               # not required: Playwright reuses it, or starts it itself
+npm run test:e2e          # Playwright — 35 A–K specs × 2 projects (desktop + Pixel 7 mobile)
 ```
 
-The Vitest suite runs offline (no DB required). The Playwright suite (`tests/e2e/`) runs against the seeded `localloop` PostgreSQL database and covers all eleven flows A–K: homepage/discovery, event detail, registration, login, password reset, successful checkout with fee breakdown, failed/cancelled payments, owner-only QR tickets, exactly-once organizer check-in, and admin/role guards. Both `chromium` and `mobile-chromium` projects pass (70 tests total).
+The **unit** Vitest suite runs offline (no DB required). The **integration** Vitest suite (`tests/integration/**`) runs against the local PostgreSQL database and covers the security-critical and concurrency paths added with the fixes: booking/cancel ownership, hold expiry sweep, organizer create/edit/list permissions, and payment idempotency + race behaviour. Both suites together pass (66 tests total).
+
+The Playwright suite (`tests/e2e/`) runs against the seeded `localloop` PostgreSQL database and covers all eleven flows A–K: homepage/discovery, event detail, registration, login, password reset, successful checkout with fee breakdown, failed/cancelled payments, owner-only QR tickets, exactly-once organizer check-in, and admin/role guards. Both `chromium` and `mobile-chromium` projects pass (70 tests total).
 
 Playwright uses the installed system Google Chrome (`channel: 'chrome'`) because this machine cannot reach the Playwright CDN to download bundled Chromium. `playwright.config.ts` starts/reuses the dev server, uses one worker (booking and check-in tests share seeded inventory), and restores any ticket state it consumes.
 
@@ -322,6 +330,15 @@ Rate limiting is enabled in production only: the e2e suite signs in through the 
 - Local `UPLOAD_DIR` files do not persist on serverless hosting; use object storage in production.
 - Event posters are generated as local SVGs by `scripts/generate-posters.mjs`.
 - Brand "LocalLoop" is temporary and lives in `PlatformSetting`.
+- **Guest checkouts** keep their booking in the DB with no `userId`; ticket retrieval for guest orders is not yet implemented (see `src/modules/tickets/*`).
+
+**Security hardening implemented in this fix round:**
+
+- Sign-up payload cannot set `role`/`isActive` (`input: false` on better-auth additional fields); guards re-read role **and** `isActive` from the database on every session resolution.
+- Checkout ownership: cancel/confirm enforce booking ownership (owner or ADMIN) plus reference binding; cancellation of a confirmed booking returns inventory and refunds.
+- Organizers create/edit via `requireRole(user, 'ORGANIZER')`; real ownership remains `requireOwner(user, <ownerId>)`. Organizers can no longer edit a live event (it returns to admin review).
+- Admin moderation actions are state-rule-bounded (approve only from SUBMITTED/REJECTED, etc.); admin event cancellation refunds confirmed bookings.
+- Admin platform settings writes are allowlisted; poster/gallery/category image URLs are validated to `/images/…` or absolute `https://` URLs.
 
 **Troubleshooting:**
 

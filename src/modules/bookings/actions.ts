@@ -3,9 +3,11 @@
 import { revalidatePath } from 'next/cache';
 import { getSessionUser } from '@/lib/auth';
 import { rateLimit } from '@/lib/rate-limit';
+import { clientIp } from '@/lib/client-ip';
 import { createBooking, BookingError } from '@/modules/bookings/reservation';
 import { confirmSimulatedPayment } from '@/modules/bookings/payment';
 import { ticketSelectionSchema, simulatedPaymentSchema } from '@/schemas/booking';
+import { emailSchema } from '@/schemas/common';
 import type { PricingResult } from '@/modules/bookings/pricing';
 
 export interface StartBookingResult {
@@ -28,7 +30,11 @@ export async function startBookingAction(input: {
 }): Promise<StartBookingResult> {
   const user = await getSessionUser();
 
-  const rl = rateLimit(`book:${user?.id ?? 'guest'}`, 8, 60_000);
+  // Bucket by account when signed in, by IP otherwise — one shared
+  // `guest` bucket let ANY visitor exhaust the limit for everyone else
+  // (trivial to trigger deliberately: 8 attempts per minute, globally).
+  const bucket = user ? `book:user:${user.id}` : `book:ip:${await clientIp()}`;
+  const rl = rateLimit(bucket, 8, 60_000);
   if (!rl.ok) {
     return { ok: false, error: 'Too many booking attempts. Please wait a moment and try again.' };
   }
@@ -44,12 +50,17 @@ export async function startBookingAction(input: {
   if (!input.customerName?.trim() || !input.customerEmail?.trim()) {
     return { ok: false, error: 'Customer name and email are required.' };
   }
+  // Server-side validation — the client schema is a UX aid, not a control.
+  const email = emailSchema.safeParse(input.customerEmail);
+  if (!email.success) {
+    return { ok: false, error: email.error.issues[0]?.message ?? 'Enter a valid email address.' };
+  }
 
   try {
     const result = await createBooking({
       ...parsed.data,
       customerName: input.customerName.trim(),
-      customerEmail: input.customerEmail.trim(),
+      customerEmail: email.data,
       customerPhone: input.customerPhone?.trim() || undefined,
       user,
     });

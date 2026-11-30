@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { calculateOrderPrice, type PricingResult } from '@/modules/bookings/pricing';
 import { checkTicketQuantity, isEventBookable, type TicketTypeRules } from '@/modules/bookings/inventory-rules';
 import { getBookingSettings } from '@/modules/bookings/settings';
+import { releaseExpiredHoldsTx } from '@/modules/bookings/release-expired-holds';
 import type { SessionUser } from '@/lib/permissions';
 
 /** Public result of creating a booking hold. */
@@ -113,6 +114,13 @@ export async function createBooking(input: {
       `SELECT id FROM "TicketType" WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
       ids,
     );
+
+    // Expired checkouts still hold stock — release them now, while we hold the
+    // locks on these ticket rows, so stale holds can never block a fresh order.
+    const released = await releaseExpiredHoldsTx(tx, { ticketTypeIds: ids });
+    if (released > 0) {
+      console.info(`[reservations] released ${released} expired hold(s) during checkout`);
+    }
 
     const ticketRows = await tx.ticketType.findMany({
       where: { id: { in: ids } },

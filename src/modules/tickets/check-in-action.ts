@@ -2,7 +2,7 @@
 
 import { getSessionUser } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
-import { requireOwner } from '@/lib/permissions';
+import { requireRole } from '@/lib/permissions';
 import { checkInTicket } from '@/modules/tickets/check-in';
 import { checkInSchema } from '@/schemas/booking';
 import type { CheckInResult } from '@/modules/tickets/check-in';
@@ -40,7 +40,9 @@ export async function listOrganizerBookings() {
   const user = await getSessionUser();
   if (!user) return [];
   try {
-    requireOwner(user, '');
+    // Role check, not ownership: requireOwner(user, '') rejected every
+    // organizer, which made this list (and the page) permanently empty.
+    requireRole(user, 'ORGANIZER');
   } catch {
     return [];
   }

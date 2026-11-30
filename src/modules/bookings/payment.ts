@@ -18,8 +18,14 @@ function makeTicketCode(): string {
 /**
  * Confirm a simulated payment for a PENDING/AWAITING_PAYMENT booking.
  *
- * - Idempotent on `idempotencyKey` (stored as Payment.transactionReference):
- *   replaying the same key returns the original outcome, never double-issues.
+ * - The booking row is locked with SELECT … FOR UPDATE first, so two concurrent
+ *   confirmations (even with DIFFERENT idempotency keys) are serialized: the
+ *   loser sees a non-hold status and aborts instead of double-issuing tickets.
+ * - Idempotent on `idempotencyKey` (stored as Payment.transactionReference);
+ *   replaying the same key returns the original outcome, never double-issues,
+ *   and is rejected if that key belongs to a different booking.
+ * - Status flips are conditional (WHERE status = <read status>) as a second
+ *   line of defence before any inventory accounting happens.
  * - SUCCESS: booking → CONFIRMED, reserved → sold, per-attendee Ticket rows issued.
  * - FAILURE/CANCELLATION: booking → FAILED/CANCELLED, hold released, no tickets.
  * - ALL outcomes are recorded in BookingStatusHistory + a Payment row.
@@ -30,15 +36,28 @@ export async function confirmSimulatedPayment(input: {
   idempotencyKey: string;
 }): Promise<ConfirmPaymentResult> {
   return prisma.$transaction(async (tx) => {
-    // Idempotent replay.
+    // 1. Serialize on the booking row before reading any payment state.
+    const lock = await tx.$queryRawUnsafe<{ id: string }[]>(
+      'SELECT id FROM "Booking" WHERE id = $1 FOR UPDATE',
+      input.bookingId,
+    );
+    if (lock.length === 0) throw new Error('Booking not found.');
+
+    // 2. Idempotent replay (visible now that any racing writer has committed).
     const prior = await tx.payment.findUnique({
       where: { transactionReference: input.idempotencyKey },
       include: { booking: { select: { bookingReference: true } } },
     });
     if (prior) {
+      // A key identifies one (booking, outcome) pair — never serve another
+      // booking's outcome or ticket list for a replayed key.
+      if (prior.bookingId !== input.bookingId) {
+        throw new Error('That idempotency key was already used for a different booking.');
+      }
       const codes = await tx.ticket.findMany({
-        where: { bookingItem: { bookingId: input.bookingId } },
+        where: { bookingItem: { bookingId: prior.bookingId } },
         select: { ticketCode: true },
+        orderBy: { ticketCode: 'asc' },
       });
       return {
         status:
@@ -59,8 +78,13 @@ export async function confirmSimulatedPayment(input: {
     });
     if (!booking) throw new Error('Booking not found.');
 
-    // Expired holds can never be paid.
-    if (!isHoldActive(booking.status as BookingStatus, booking.expiresAt)) {
+    const status = booking.status as BookingStatus;
+
+    // Already-processed (a concurrent confirmation won the race) vs expired hold.
+    if (!isHoldActive(status, booking.expiresAt)) {
+      if (status === 'CONFIRMED' || status === 'CANCELLED' || status === 'EXPIRED') {
+        throw new Error('This booking has already been processed.');
+      }
       throw new Error('This booking hold has expired. Please start a new booking.');
     }
 
@@ -72,29 +96,33 @@ export async function confirmSimulatedPayment(input: {
         : 'CANCELLED';
 
     // Validate both legs of the two-step transition.
-    assertTransition(booking.status as BookingStatus, 'AWAITING_PAYMENT');
+    assertTransition(status, 'AWAITING_PAYMENT');
     assertTransition('AWAITING_PAYMENT', nextStatus);
-    await tx.booking.update({
-      where: { id: booking.id },
+
+    // Conditional flips — count === 0 means someone else changed the row.
+    const step1 = await tx.booking.updateMany({
+      where: { id: booking.id, status },
       data: { status: 'AWAITING_PAYMENT' },
     });
+    if (step1.count === 0) throw new Error('This booking has already been processed.');
     await tx.bookingStatusHistory.create({
       data: {
         bookingId: booking.id,
-        previousStatus: booking.status,
+        previousStatus: status,
         newStatus: 'AWAITING_PAYMENT',
         reason: 'Payment submitted (simulated)',
       },
     });
 
-    await tx.booking.update({
-      where: { id: booking.id },
+    const step2 = await tx.booking.updateMany({
+      where: { id: booking.id, status: 'AWAITING_PAYMENT' },
       data: {
         status: nextStatus,
         ...(ok ? { confirmedAt: new Date() } : {}),
         ...(!ok ? { cancelReason: `Simulated payment ${input.outcome.toLowerCase()}` } : {}),
       },
     });
+    if (step2.count === 0) throw new Error('This booking has already been processed.');
     await tx.bookingStatusHistory.create({
       data: {
         bookingId: booking.id,

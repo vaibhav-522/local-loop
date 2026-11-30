@@ -5,6 +5,7 @@ import { getSessionUser } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { requireRole } from '@/lib/permissions';
 import { moderationSchema, categoryFormSchema } from '@/schemas/event';
+import { cancelBooking } from '@/modules/bookings/cancel';
 import type { EventStatus, UserRole } from '@/generated/prisma/client';
 
 function assertAdmin() {
@@ -18,7 +19,19 @@ function assertAdmin() {
 export interface AdminResult {
   ok: boolean;
   error?: string;
+  /** Optional human-readable note (e.g. "sent back to review"). */
+  message?: string;
+  /** Bookings cancelled + refunded as a side effect of an event cancellation. */
+  bookingsCancelled?: number;
 }
+
+/** Which current statuses each moderation decision may move FROM. */
+const MODERATION_TRANSITIONS: Record<string, EventStatus[]> = {
+  APPROVE: ['SUBMITTED', 'REJECTED'],
+  REJECT: ['SUBMITTED', 'PUBLISHED'],
+  UNPUBLISH: ['PUBLISHED'],
+  CANCEL: ['SUBMITTED', 'PUBLISHED', 'UNPUBLISHED', 'REJECTED'],
+};
 
 /** Approve/reject/unpublish/cancel an event with an audited decision. */
 export async function moderateEventAction(
@@ -35,6 +48,17 @@ export async function moderateEventAction(
 
     const event = await prisma.event.findUnique({ where: { id: eventId } });
     if (!event) return { ok: false, error: 'Event not found.' };
+
+    // State rules are enforced server-side: the UI hiding a button is not
+    // validation (a DRAFT can never be approved, a CANCELLED event never
+    // re-published, etc.).
+    const allowedFrom = MODERATION_TRANSITIONS[decision] ?? [];
+    if (!allowedFrom.includes(event.status)) {
+      return {
+        ok: false,
+        error: `Cannot ${decision.toLowerCase()} an event in "${event.status}" status.`,
+      };
+    }
 
     const statusMap: Record<string, EventStatus> = {
       APPROVE: 'PUBLISHED',
@@ -60,10 +84,34 @@ export async function moderateEventAction(
         metadata: { reason: reason ?? null, from: event.status, to: next },
       },
     });
+
+    // Cancelling a live event must not leave customers holding tickets.
+    let bookingsCancelled = 0;
+    if (decision === 'CANCEL') {
+      const confirmed = await prisma.booking.findMany({
+        where: { eventId, status: 'CONFIRMED' },
+        select: { id: true },
+      });
+      for (const booking of confirmed) {
+        try {
+          await cancelBooking({
+            bookingId: booking.id,
+            reason: `Event cancelled: ${reason ?? 'no reason given'}`,
+            actorId: admin.id,
+            // Platform-initiated: the event is gone, the cutoff window is moot.
+            force: true,
+          });
+          bookingsCancelled += 1;
+        } catch (err) {
+          console.error('Event cancellation → booking refund failed:', booking.id, err);
+        }
+      }
+    }
+
     revalidatePath('/admin');
     revalidatePath('/organizer');
     revalidatePath(`/events/${event.slug}`);
-    return { ok: true };
+    return { ok: true, bookingsCancelled };
   } catch (err) {
     return { ok: false, error: (err as Error).message ?? 'Moderation failed.' };
   }
@@ -137,17 +185,50 @@ export async function saveCategoryAction(
   }
 }
 
+/** Allowlist of settings an admin may write, with their value rules. */
+function intRule(min: number, max: number, label: string) {
+  return (value: unknown): string | null =>
+    typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
+      ? null
+      : `${label} must be a whole number between ${min} and ${max}.`;
+}
+
+const SETTING_RULES: Record<string, (value: unknown) => string | null> = {
+  brandName: (v) =>
+    typeof v === 'string' && v.trim().length >= 1 && v.trim().length <= 60
+      ? null
+      : 'Brand name must be 1–60 characters.',
+  supportEmail: (v) =>
+    typeof v === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim()) && v.trim().length <= 254
+      ? null
+      : 'Support email must be a valid email address.',
+  defaultCurrency: (v) =>
+    typeof v === 'string' && /^[A-Z]{3}$/.test(v)
+      ? null
+      : 'Currency must be a 3-letter ISO 4217 code (e.g. INR).',
+  bookingFeePerTicketMinor: intRule(0, 1_000_000, 'Per-ticket fee (paise)'),
+  bookingFeePercent: intRule(0, 100, 'Booking fee percent'),
+  taxPercent: intRule(0, 100, 'Tax percent'),
+  cancellationCutoffHours: intRule(0, 720, 'Cancellation cutoff (hours)'),
+  checkoutHoldMinutes: intRule(1, 1440, 'Checkout hold (minutes)'),
+};
+
 /** Update a platform setting value (JSON) with an audit trail. */
 export async function updateSettingAction(key: string, value: unknown): Promise<AdminResult> {
   try {
     const admin = await assertAdmin();
+
+    // Allowlist first: arbitrary keys would otherwise let an admin (or anyone
+    // who reaches the action) seed rows that settings.ts never sanitizes.
+    const rule = SETTING_RULES[key];
+    if (!rule) return { ok: false, error: `Unknown setting "${key}".` };
+    const problem = rule(value);
+    if (problem) return { ok: false, error: problem };
+
     // Normalize to a JSON-primitive value (Prisma Json input disallows `unknown`).
-    const jsonValue: string | number | boolean =
-      typeof value === 'number' && Number.isFinite(value)
-        ? value
-        : typeof value === 'boolean'
-          ? value
-          : String(value ?? '');
+    const jsonValue: string | number =
+      typeof value === 'number' && Number.isFinite(value) ? value : String(value ?? '').trim();
+
     await prisma.platformSetting.upsert({
       where: { key },
       update: { value: jsonValue },

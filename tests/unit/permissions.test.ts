@@ -50,4 +50,16 @@ describe('requireOwner', () => {
   it('never lets a customer elevate via ownership', () => {
     expect(() => requireOwner(customer, 'customer-owned')).toThrow(AuthorizationError);
   });
+
+  /**
+   * Regression (organizer actions): a role-only check must NOT be expressed
+   * as requireOwner(user, '') — comparing the caller's id against '' always
+   * fails, so every organizer was rejected before reaching create/update.
+   */
+  it('requireRole (not requireOwner with an empty owner) gates role-only actions', () => {
+    expect(requireRole(organizer, 'ORGANIZER')).toBe(organizer);
+    expect(requireRole(admin, 'ORGANIZER')).toBe(admin);
+    expect(() => requireOwner(organizer, '')).toThrow(AuthorizationError);
+    expect(() => requireRole(customer, 'ORGANIZER')).toThrow(AuthorizationError);
+  });
 });

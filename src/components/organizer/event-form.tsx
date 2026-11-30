@@ -52,6 +52,7 @@ export function EventForm({
   const router = useRouter();
   const isEdit = !!initial?.id;
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState<EventFormInput>(
     initial ?? {
@@ -82,6 +83,7 @@ export function EventForm({
     e.preventDefault();
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       const input: Record<string, unknown> = {
         ...form,
@@ -95,6 +97,7 @@ export function EventForm({
         setError(result.error ?? 'Could not save the event.');
         return;
       }
+      setNotice(result.message ?? null);
       if (result.slug) router.push(`/organizer/events/${result.id}`);
       else {
         router.refresh();
@@ -109,6 +112,11 @@ export function EventForm({
 
   return (
     <form onSubmit={onSubmit} className="space-y-6">
+      {notice ? (
+        <div className="rounded-md border border-success/40 bg-success/10 px-4 py-3 text-sm text-success">
+          {notice}
+        </div>
+      ) : null}
       {error ? (
         <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
           {error}

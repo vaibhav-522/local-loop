@@ -20,6 +20,30 @@ const optionalTrimmed = (max: number) =>
     .optional()
     .or(z.literal('').transform(() => undefined));
 
+/**
+ * Poster/gallery/category images must be a site-relative `/images/…` asset or
+ * an absolute `https://` URL. Blocks `javascript:`, `data:`, protocol-relative
+ * and plain-http values, so a hostile organizer can't smuggle a URI into an
+ * <img src> or an anchor.
+ */
+function isSafeImageUrl(value: string): boolean {
+  if (value.startsWith('/images/')) return true;
+  if (value.startsWith('https://') && value.length > 'https://'.length) return true;
+  return false;
+}
+
+const imageValue = z
+  .string()
+  .trim()
+  .max(500, 'Image URL is too long.')
+  .refine((v) => v === '' || isSafeImageUrl(v), {
+    message: 'Must be an /images/… path or an https:// URL.',
+  });
+
+const posterImageRef = imageValue.optional();
+const galleryImageRef = imageValue.min(1, 'Add an image path or remove it.');
+const categoryImageRef = imageValue.optional();
+
 export const eventFormSchema = z
   .object({
     title: z.string().trim().min(4, 'Title must be at least 4 characters.').max(160),
@@ -27,9 +51,9 @@ export const eventFormSchema = z
     summary: z.string().trim().min(10, 'Write a short summary.').max(300),
     description: z.string().trim().min(50, 'Description must be at least 50 characters.').max(8000),
     categoryId: z.string().min(1, 'Pick a category.'),
-    posterUrl: z.string().trim().max(500).optional(),
+    posterUrl: posterImageRef,
     galleryImages: z
-      .array(z.object({ imageUrl: z.string().min(1), altText: z.string().max(200).optional() }))
+      .array(z.object({ imageUrl: galleryImageRef, altText: z.string().max(200).optional() }))
       .max(8)
       .default([]),
     venueName: z.string().trim().min(2, 'Venue name is required.').max(160),
@@ -113,6 +137,6 @@ export const categoryFormSchema = z.object({
   name: z.string().trim().min(2).max(60),
   slug: slugSchema,
   description: optionalTrimmed(300),
-  imageUrl: optionalTrimmed(500),
+  imageUrl: categoryImageRef,
   isActive: z.boolean().default(true),
 });

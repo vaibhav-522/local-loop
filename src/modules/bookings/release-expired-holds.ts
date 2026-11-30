@@ -1,19 +1,58 @@
 import { prisma } from '@/lib/prisma';
-import { isHoldActive } from '@/modules/bookings/state-machine';
+import type { Prisma } from '@/generated/prisma/client';
+import { isHoldActive, type BookingStatus } from '@/modules/bookings/state-machine';
 
 /**
  * Release inventory holds whose booking expired (spec §10).
- * Safe to run repeatedly: only PENDING/AWAITING_PAYMENT holds past their
- * `expiresAt` are released (reservedCount decremented, booking → EXPIRED).
- * Run via `npm run release:holds`, or call releaseExpiredHolds() after booking
- * operations create new holds.
+ *
+ * Two entry points, both safe to run repeatedly:
+ *  - `releaseExpiredHoldsTx(tx, …)` — runs inside an EXISTING transaction.
+ *    createBooking() calls it (scoped to the TicketType rows it already holds
+ *    locks on) so a stale hold can never keep stock away from a new order.
+ *  - `releaseExpiredHolds()` — standalone sweep for cron/scheduler, one
+ *    transaction per booking so locks stay short.
+ *
+ * Only PENDING/AWAITING_PAYMENT holds past `expiresAt` are released; the status
+ * flip is conditional, so a concurrent payment/cancel that won the race stops
+ * us from decrementing reservedCount a second time.
  */
-export async function releaseExpiredHolds(now: Date = new Date()): Promise<{ released: number }> {
-  const held = await prisma.booking.findMany({
-    where: {
-      status: { in: ['PENDING', 'AWAITING_PAYMENT'] },
-      expiresAt: { not: null },
-    },
+
+export interface SweepOptions {
+  now?: Date;
+  /** Limit to a single booking (used by the standalone sweep). */
+  bookingId?: string;
+  /** Limit to holds on these ticket types (used while they are row-locked). */
+  ticketTypeIds?: string[];
+}
+
+interface HeldBooking {
+  id: string;
+  expiresAt: Date | null;
+  status: 'PENDING' | 'AWAITING_PAYMENT';
+  items: { ticketTypeId: string; quantity: number }[];
+}
+
+function expiredFilter(now: Date, options: SweepOptions) {
+  const statuses: BookingStatus[] = ['PENDING', 'AWAITING_PAYMENT'];
+  return {
+    status: { in: statuses },
+    expiresAt: { not: null, lt: now },
+    ...(options.bookingId ? { id: options.bookingId } : {}),
+    ...(options.ticketTypeIds && options.ticketTypeIds.length > 0
+      ? { items: { some: { ticketTypeId: { in: options.ticketTypeIds } } } }
+      : {}),
+  };
+}
+
+/** Release every expired hold visible inside `tx`. Returns the count released. */
+export async function releaseExpiredHoldsTx(
+  tx: Prisma.TransactionClient,
+  options: SweepOptions = {},
+): Promise<number> {
+  const now = options.now ?? new Date();
+
+  const held = await tx.booking.findMany({
+    where: expiredFilter(now, options),
     select: {
       id: true,
       expiresAt: true,
@@ -23,30 +62,56 @@ export async function releaseExpiredHolds(now: Date = new Date()): Promise<{ rel
   });
 
   let released = 0;
-
-  for (const booking of held) {
+  for (const booking of held as HeldBooking[]) {
     if (!booking.expiresAt) continue;
-    if (!isHoldActive(booking.status, booking.expiresAt, now)) {
-      // Expired → release and mark EXPIRED.
-      await prisma.$transaction(async (tx) => {
-        await tx.booking.update({
-          where: { id: booking.id },
-          data: { status: 'EXPIRED' },
-        });
-        // Reserved quantities only — decrement per held line.
-        for (const item of booking.items) {
-          const tt = await tx.ticketType.findUnique({ where: { id: item.ticketTypeId } });
-          if (tt) {
-            await tx.ticketType.update({
-              where: { id: item.ticketTypeId },
-              data: { reservedCount: Math.max(0, tt.reservedCount - item.quantity) },
-            });
-          }
-        }
-        void tx;
-      });
-      released += 1;
+    if (isHoldActive(booking.status, booking.expiresAt, now)) continue;
+
+    // Conditional flip: exactly one caller wins, everyone else sees 0 rows.
+    const flipped = await tx.booking.updateMany({
+      where: { id: booking.id, status: booking.status },
+      data: { status: 'EXPIRED' },
+    });
+    if (flipped.count === 0) continue;
+
+    await tx.bookingStatusHistory.create({
+      data: {
+        bookingId: booking.id,
+        previousStatus: booking.status,
+        newStatus: 'EXPIRED',
+        reason: 'Checkout hold expired',
+      },
+    });
+
+    for (const item of booking.items) {
+      // Floor at zero — a hold released twice can never drive stock negative.
+      await tx.$executeRawUnsafe(
+        'UPDATE "TicketType" SET "reservedCount" = GREATEST("reservedCount" - $1::int, 0) WHERE id = $2',
+        item.quantity,
+        item.ticketTypeId,
+      );
     }
+    released += 1;
+  }
+
+  return released;
+}
+
+/**
+ * Standalone sweep — run from cron/scheduler (`npm run release:holds`).
+ * Safe to run repeatedly and concurrently.
+ */
+export async function releaseExpiredHolds(now: Date = new Date()): Promise<{ released: number }> {
+  const candidates = await prisma.booking.findMany({
+    where: expiredFilter(now, {}),
+    select: { id: true },
+  });
+
+  let released = 0;
+  for (const candidate of candidates) {
+    released += await prisma.$transaction(
+      (tx) => releaseExpiredHoldsTx(tx, { now, bookingId: candidate.id }),
+      { timeout: 15_000 },
+    );
   }
 
   return { released };
