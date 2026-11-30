@@ -74,9 +74,16 @@ export async function confirmSimulatedPayment(input: {
 
     const booking = await tx.booking.findUnique({
       where: { id: input.bookingId },
-      include: { items: true },
+      include: { items: true, event: { select: { status: true } } },
     });
     if (!booking) throw new Error('Booking not found.');
+
+    // A cancelled or unpublished event must never accept new money: holds for
+    // those events are released at cancellation/unpublish time, and this
+    // guard is the final defence before any inventory or ticket is moved.
+    if (booking.event.status !== 'PUBLISHED') {
+      throw new Error('This event is no longer open for bookings.');
+    }
 
     const status = booking.status as BookingStatus;
 

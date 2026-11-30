@@ -6,6 +6,7 @@ import { prisma } from '@/lib/prisma';
 import { requireRole } from '@/lib/permissions';
 import { moderationSchema, categoryFormSchema } from '@/schemas/event';
 import { cancelBooking } from '@/modules/bookings/cancel';
+import { releaseHoldsForEvent } from '@/modules/bookings/release-expired-holds';
 import type { EventStatus, UserRole } from '@/generated/prisma/client';
 
 function assertAdmin() {
@@ -19,10 +20,12 @@ function assertAdmin() {
 export interface AdminResult {
   ok: boolean;
   error?: string;
-  /** Optional human-readable note (e.g. "sent back to review"). */
+  /** Optional success note shown to the organizer. */
   message?: string;
   /** Bookings cancelled + refunded as a side effect of an event cancellation. */
   bookingsCancelled?: number;
+  /** Bookings whose refund failed during a platform cancellation. */
+  refundFailures?: string[];
 }
 
 /** Which current statuses each moderation decision may move FROM. */
@@ -87,6 +90,7 @@ export async function moderateEventAction(
 
     // Cancelling a live event must not leave customers holding tickets.
     let bookingsCancelled = 0;
+    const refundFailures: string[] = [];
     if (decision === 'CANCEL') {
       const confirmed = await prisma.booking.findMany({
         where: { eventId, status: 'CONFIRMED' },
@@ -103,15 +107,29 @@ export async function moderateEventAction(
           });
           bookingsCancelled += 1;
         } catch (err) {
+          // Refund failures must be surfaced, not silently swallowed.
           console.error('Event cancellation → booking refund failed:', booking.id, err);
+          refundFailures.push(booking.id);
         }
       }
+      // The event is cancelled — every remaining checkout hold for it is dead
+      // and must be returned to inventory (and those bookings marked EXPIRED).
+      await releaseHoldsForEvent(eventId);
+    } else if (decision === 'UNPUBLISH') {
+      // No longer sellable → outstanding holds are dead too.
+      await releaseHoldsForEvent(eventId);
     }
 
     revalidatePath('/admin');
     revalidatePath('/organizer');
     revalidatePath(`/events/${event.slug}`);
-    return { ok: true, bookingsCancelled };
+    const failed = refundFailures.length > 0;
+    return {
+      ok: !failed,
+      ...(failed ? { error: 'Some refunds failed. Review the affected bookings manually.' } : {}),
+      bookingsCancelled,
+      refundFailures,
+    };
   } catch (err) {
     return { ok: false, error: (err as Error).message ?? 'Moderation failed.' };
   }

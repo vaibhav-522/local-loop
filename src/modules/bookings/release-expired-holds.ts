@@ -117,6 +117,52 @@ export async function releaseExpiredHolds(now: Date = new Date()): Promise<{ rel
   return { released };
 }
 
+/**
+ * Release every checkout hold belonging to a single event — used when the
+ * platform cancels or unpublishes an event (holds on such events are dead by
+ * definition, even if their expiry is still in the future).
+ * Marks PENDING/AWAITING_PAYMENT holds EXPIRED and returns the reserved units.
+ */
+export async function releaseHoldsForEvent(eventId: string, reason = 'Event cancelled'): Promise<number> {
+  const held = await prisma.booking.findMany({
+    where: { eventId, status: { in: ['PENDING', 'AWAITING_PAYMENT'] } },
+    select: {
+      id: true,
+      status: true,
+      items: { select: { ticketTypeId: true, quantity: true } },
+    },
+  });
+
+  let released = 0;
+  for (const booking of held) {
+    const flipped = await prisma.booking.updateMany({
+      where: { id: booking.id, status: booking.status },
+      data: { status: 'EXPIRED' },
+    });
+    if (flipped.count === 0) continue;
+
+    await prisma.bookingStatusHistory.create({
+      data: {
+        bookingId: booking.id,
+        previousStatus: booking.status,
+        newStatus: 'EXPIRED',
+        reason,
+      },
+    });
+
+    for (const item of booking.items) {
+      await prisma.$executeRawUnsafe(
+        'UPDATE "TicketType" SET "reservedCount" = GREATEST("reservedCount" - $1::int, 0) WHERE id = $2',
+        item.quantity,
+        item.ticketTypeId,
+      );
+    }
+    released += 1;
+  }
+
+  return released;
+}
+
 /** Helper used by checkout flows to check/expire a hold right before payment. */
 export async function expireHoldIfPast(bookingId: string, now: Date = new Date()): Promise<boolean> {
   const booking = await prisma.booking.findUnique({

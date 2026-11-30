@@ -19,6 +19,7 @@ const envSchema = z.object({
     .string()
     .min(32, 'AUTH_SECRET must be at least 32 characters — generate one with: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"'),
   APP_URL: z.string().url('APP_URL must be a valid URL, e.g. http://localhost:3000'),
+  TRUSTED_PROXY: z.string().optional(),
   UPLOAD_DIR: z.string().min(1).default('public/uploads'),
   PAYMENT_MODE: z.literal('simulation', {
     message: 'This prototype only supports PAYMENT_MODE=simulation — never real payments.',

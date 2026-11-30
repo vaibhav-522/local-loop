@@ -150,6 +150,7 @@ Copy `.env.example` to `.env`. Values are validated at startup by `src/lib/env.t
 | `UPLOAD_DIR` | `public/uploads` | Local poster upload dir (development only) |
 | `PAYMENT_MODE` | `simulation` | The **only** supported mode — rejects any other value |
 | `DEFAULT_CURRENCY` | `INR` | ISO-4217 currency code |
+| `TRUSTED_PROXY` | `0` | Set `1` behind a proxy that overwrites `X-Forwarded-For` / `X-Real-IP` |
 
 **Never commit `.env`.** In production use a strong random `AUTH_SECRET` and a managed Postgres instance.
 
@@ -200,7 +201,7 @@ Password-reset emails are **simulated**: in development the reset link is printe
 | `npm test` / `npm run test:watch` | Vitest run / watch (unit + integration) |
 | `npm run test:e2e` | Playwright (requires dev server running) |
 | `npm run db:generate` / `db:migrate` / `db:deploy` / `db:seed` / `db:reset` / `db:studio` | Prisma helpers |
-| `npm run release:holds` | Release expired PENDING/AWAITING_PAYMENT inventory holds |
+| `npm run release:holds` | Release expired PENDING/AWAITING_PAYMENT inventory holds (`src/scripts/release-holds.ts`) — schedule for cron (e.g. every minute) in deployments |
 
 ---
 
@@ -337,7 +338,8 @@ Rate limiting is enabled in production only: the e2e suite signs in through the 
 - Sign-up payload cannot set `role`/`isActive` (`input: false` on better-auth additional fields); guards re-read role **and** `isActive` from the database on every session resolution.
 - Checkout ownership: cancel/confirm enforce booking ownership (owner or ADMIN) plus reference binding; cancellation of a confirmed booking returns inventory and refunds.
 - Organizers create/edit via `requireRole(user, 'ORGANIZER')`; real ownership remains `requireOwner(user, <ownerId>)`. Organizers can no longer edit a live event (it returns to admin review).
-- Admin moderation actions are state-rule-bounded (approve only from SUBMITTED/REJECTED, etc.); admin event cancellation refunds confirmed bookings.
+- Admin moderation actions are state-rule-bounded (approve only from SUBMITTED/REJECTED, etc.); admin event cancellation refunds confirmed bookings and releases outstanding holds (`releaseHoldsForEvent`).
+- Payment confirmation now refuses any booking whose event is not `PUBLISHED`; cancelled/unpublished events can no longer take money.
 - Admin platform settings writes are allowlisted; poster/gallery/category image URLs are validated to `/images/…` or absolute `https://` URLs.
 
 **Troubleshooting:**
