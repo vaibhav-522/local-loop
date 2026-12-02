@@ -33,15 +33,32 @@ export interface CancelBookingInput {
 /**
  * Cancel a confirmed booking and refund the simulated payment.
  *
- * Concurrency: the booking row is locked (SELECT … FOR UPDATE) and the status
- * flip is a conditional updateMany on the status we read — a second, concurrent
- * cancel finds 0 rows affected and aborts BEFORE any inventory is decremented
- * or a refund is written, so soldCount can never be decremented twice.
+ * Concurrency: locks are always taken in a deterministic order — TicketType
+ * rows (sorted) first, then the Booking row — mirroring createBooking(), so a
+ * checkout hold and a cancellation can never deadlock against each other. The
+ * status flip is a conditional updateMany on the status we read, so a second,
+ * concurrent cancel finds 0 rows affected and aborts BEFORE any inventory is
+ * decremented or a refund is written.
  */
 export async function cancelBooking(input: CancelBookingInput): Promise<CancelResult> {
   const settings = await getBookingSettings();
 
   return prisma.$transaction(async (tx) => {
+    // Read for the affected ticket ids (lock ordering happens below).
+    const initial = await tx.booking.findUnique({
+      where: { id: input.bookingId },
+      include: { event: true, items: true, payments: true },
+    });
+    if (!initial) throw new Error('Booking not found.');
+
+    const ids = [...new Set(initial.items.map((i) => i.ticketTypeId))].sort();
+    if (ids.length > 0) {
+      await tx.$queryRawUnsafe(
+        `SELECT id FROM "TicketType" WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
+        ids,
+      );
+    }
+
     const lock = await tx.$queryRawUnsafe<{ id: string }[]>(
       'SELECT id FROM "Booking" WHERE id = $1 FOR UPDATE',
       input.bookingId,
@@ -117,10 +134,12 @@ export async function cancelBooking(input: CancelBookingInput): Promise<CancelRe
       }
     }
 
+    // Only tickets still in ISSUED may be voided — a CHECKED_IN ticket is an
+    // attendance fact (the attendee already entered) and is never cancelled.
     const activeTickets = await tx.ticket.updateMany({
       where: {
         bookingItem: { bookingId: booking.id },
-        status: { in: ['ISSUED', 'CHECKED_IN'] },
+        status: 'ISSUED',
       },
       data: { status: 'CANCELLED' },
     });
@@ -133,8 +152,7 @@ export async function cancelBooking(input: CancelBookingInput): Promise<CancelRe
         data: {
           status: 'REFUNDED',
           simulatedResponse: {
-            ...(typeof succeeded.simulatedResponse === 'object' &&
-            succeeded.simulatedResponse !== null
+            ...(typeof succeeded.simulatedResponse === 'object' && succeeded.simulatedResponse !== null
               ? succeeded.simulatedResponse
               : {}),
             refundedAt: new Date().toISOString(),

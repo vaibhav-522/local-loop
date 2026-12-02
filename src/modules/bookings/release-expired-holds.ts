@@ -122,6 +122,10 @@ export async function releaseExpiredHolds(now: Date = new Date()): Promise<{ rel
  * platform cancels or unpublishes an event (holds on such events are dead by
  * definition, even if their expiry is still in the future).
  * Marks PENDING/AWAITING_PAYMENT holds EXPIRED and returns the reserved units.
+ * Each hold release runs in its own transaction (conditional flip + history +
+ * stock return), mirroring the per-booking transactions used by releaseExpiredHoldsTx / the
+ * standalone sweep, so a mid-loop failure can never leave a flipped booking
+ * whose reserved stock was never returned.
  */
 export async function releaseHoldsForEvent(eventId: string, reason = 'Event cancelled'): Promise<number> {
   const held = await prisma.booking.findMany({
@@ -135,44 +139,37 @@ export async function releaseHoldsForEvent(eventId: string, reason = 'Event canc
 
   let released = 0;
   for (const booking of held) {
-    const flipped = await prisma.booking.updateMany({
-      where: { id: booking.id, status: booking.status },
-      data: { status: 'EXPIRED' },
+    // One transaction per hold release — the conditional flip, the history
+    // write and the stock return either fully apply or roll back together.
+    // Mirrors the per-booking transactions used by releaseExpiredHoldsTx / the
+    // standalone sweep, so a mid-loop failure can never leave a flipped booking
+    // whose reserved stock was never returned.
+    let flippedNow = false;
+    await prisma.$transaction(async (tx) => {
+      const flipped = await tx.booking.updateMany({
+        where: { id: booking.id, status: booking.status },
+        data: { status: 'EXPIRED' },
+      });
+      if (flipped.count === 0) return;
+      flippedNow = true;
+      await tx.bookingStatusHistory.create({
+        data: {
+          bookingId: booking.id,
+          previousStatus: booking.status,
+          newStatus: 'EXPIRED',
+          reason,
+        },
+      });
+      for (const item of booking.items) {
+        await tx.$executeRawUnsafe(
+          'UPDATE "TicketType" SET "reservedCount" = GREATEST("reservedCount" - $1::int, 0) WHERE id = $2',
+          item.quantity,
+          item.ticketTypeId,
+        );
+      }
     });
-    if (flipped.count === 0) continue;
-
-    await prisma.bookingStatusHistory.create({
-      data: {
-        bookingId: booking.id,
-        previousStatus: booking.status,
-        newStatus: 'EXPIRED',
-        reason,
-      },
-    });
-
-    for (const item of booking.items) {
-      await prisma.$executeRawUnsafe(
-        'UPDATE "TicketType" SET "reservedCount" = GREATEST("reservedCount" - $1::int, 0) WHERE id = $2',
-        item.quantity,
-        item.ticketTypeId,
-      );
-    }
-    released += 1;
+    if (flippedNow) released += 1;
   }
 
   return released;
-}
-
-/** Helper used by checkout flows to check/expire a hold right before payment. */
-export async function expireHoldIfPast(bookingId: string, now: Date = new Date()): Promise<boolean> {
-  const booking = await prisma.booking.findUnique({
-    where: { id: bookingId },
-    select: { status: true, expiresAt: true },
-  });
-  if (!booking) return false;
-  if (!booking.expiresAt) return false;
-  if (isHoldActive(booking.status, booking.expiresAt, now)) return false;
-
-  await prisma.booking.update({ where: { id: bookingId }, data: { status: 'EXPIRED' } });
-  return true;
 }

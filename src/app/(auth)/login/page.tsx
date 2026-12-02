@@ -15,7 +15,15 @@ import { loginSchema, type LoginValues } from '@/schemas/auth';
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const next = searchParams.get('next') ?? '/';
+  // Only allow same-app relative paths — never absolute URLs or protocol-relative
+  // origins that could smuggle a callback onto another host.
+  const next = (() => {
+    const v = searchParams.get('next');
+    if (!v) return '/';
+    if (!v.startsWith('/') || v.startsWith('//') || v.includes('://')) return '/';
+    if (v.includes('?') || v.includes('#')) return '/';
+    return v;
+  })();
   const [serverError, setServerError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 

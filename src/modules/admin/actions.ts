@@ -30,10 +30,23 @@ export interface AdminResult {
 
 /** Which current statuses each moderation decision may move FROM. */
 const MODERATION_TRANSITIONS: Record<string, EventStatus[]> = {
-  APPROVE: ['SUBMITTED', 'REJECTED'],
-  REJECT: ['SUBMITTED', 'PUBLISHED'],
+  // UNPUBLISHED is a revisable state: an admin may re-approve an event that
+  // was unpublished (e.g. after a live edit went back to review).
+  APPROVE: ['SUBMITTED', 'REJECTED', 'UNPUBLISHED'],
+  // A live (PUBLISHED) event is rejected by UNPUBLISH + content rejection, or
+  // outright CANCEL — REJECT itself is only a decision for content that has
+  // been accepted and is awaiting publication.
+  REJECT: ['SUBMITTED'],
   UNPUBLISH: ['PUBLISHED'],
   CANCEL: ['SUBMITTED', 'PUBLISHED', 'UNPUBLISHED', 'REJECTED'],
+};
+
+/** Past-tense label for a moderation decision, for operator-facing messages. */
+const DECISION_PAST: Record<string, string> = {
+  APPROVE: 'approved',
+  REJECT: 'rejected',
+  UNPUBLISH: 'unpublished',
+  CANCEL: 'cancelled',
 };
 
 /** Approve/reject/unpublish/cancel an event with an audited decision. */
@@ -70,28 +83,26 @@ export async function moderateEventAction(
       CANCEL: 'CANCELLED',
     };
     const next = statusMap[decision];
-    await prisma.event.update({
-      where: { id: eventId },
-      data: {
-        status: next,
-        rejectionReason: decision === 'REJECT' ? reason : null,
-        ...(decision === 'APPROVE' ? { publishedAt: new Date() } : {}),
-      },
-    });
-    await prisma.auditLog.create({
-      data: {
-        actorId: admin.id,
-        action: `EVENT_${decision}`,
-        entityType: 'Event',
-        entityId: eventId,
-        metadata: { reason: reason ?? null, from: event.status, to: next },
-      },
-    });
 
-    // Cancelling a live event must not leave customers holding tickets.
+    const isCancel = decision === 'CANCEL';
+    const isReject = decision === 'REJECT';
+    const isUnpublish = decision === 'UNPUBLISH';
+    const shouldRefund = isCancel || isReject;
+
+    // Cancelling a live event must not leave customers holding tickets. The
+    // cancel/refund/inventory leg itself is a single transaction inside
+    // cancelBooking(); releasing the dead holds is its own (now transactional)
+    // release. Unpublishing or rejecting a sellable event also kills holds.
     let bookingsCancelled = 0;
     const refundFailures: string[] = [];
-    if (decision === 'CANCEL') {
+    // Cancelling or rejecting a live event must not leave customers holding
+    // tickets with money on the way out: refund every confirmed booking and
+    // release the now-dead outstanding holds.
+    //
+    // Ordering note: the refund/cancel leg runs BEFORE the event status flip so
+    // lock acquisition order stays consistent with the booking flows (TicketType
+    // → Booking → Event) instead of inverting on the event-first update.
+    if (shouldRefund) {
       const confirmed = await prisma.booking.findMany({
         where: { eventId, status: 'CONFIRMED' },
         select: { id: true },
@@ -100,7 +111,7 @@ export async function moderateEventAction(
         try {
           await cancelBooking({
             bookingId: booking.id,
-            reason: `Event cancelled: ${reason ?? 'no reason given'}`,
+            reason: `Event ${isCancel ? 'cancelled' : 'rejected'}: ${reason ?? 'no reason given'}`,
             actorId: admin.id,
             // Platform-initiated: the event is gone, the cutoff window is moot.
             force: true,
@@ -112,26 +123,120 @@ export async function moderateEventAction(
           refundFailures.push(booking.id);
         }
       }
-      // The event is cancelled — every remaining checkout hold for it is dead
-      // and must be returned to inventory (and those bookings marked EXPIRED).
-      await releaseHoldsForEvent(eventId);
-    } else if (decision === 'UNPUBLISH') {
-      // No longer sellable → outstanding holds are dead too.
-      await releaseHoldsForEvent(eventId);
+      // The event is cancelled, rejected or unpublished — every remaining
+      // checkout hold is dead and must be returned to inventory (and those
+      // bookings marked EXPIRED).
+      if (isCancel || isUnpublish || isReject) {
+        await releaseHoldsForEvent(eventId);
+      }
     }
+
+    // The decision itself: status flip + audit entry, written atomically.
+    await prisma.$transaction(async (tx) => {
+      await tx.event.update({
+        where: { id: eventId },
+        data: {
+          status: next,
+          rejectionReason: decision === 'REJECT' ? reason : null,
+          ...(decision === 'APPROVE' ? { publishedAt: new Date() } : {}),
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          actorId: admin.id,
+          action: `EVENT_${decision}`,
+          entityType: 'Event',
+          entityId: eventId,
+          metadata: { reason: reason ?? null, from: event.status, to: next },
+        },
+      });
+    });
 
     revalidatePath('/admin');
     revalidatePath('/organizer');
     revalidatePath(`/events/${event.slug}`);
-    const failed = refundFailures.length > 0;
+    // The moderation decision itself succeeded — the event now sits in its
+    // terminal decision state. Refund failures are tracked separately and must
+    // not make the cancellation read as failed from the operator's side.
+    const failedRefunds = refundFailures.length > 0;
     return {
-      ok: !failed,
-      ...(failed ? { error: 'Some refunds failed. Review the affected bookings manually.' } : {}),
+      ok: true,
+      ...(failedRefunds
+        ? {
+            error: `Event ${DECISION_PAST[decision] ?? decision}, but ${refundFailures.length} refund(s) failed. Review the affected bookings manually.`,
+          }
+        : {}),
       bookingsCancelled,
       refundFailures,
     };
   } catch (err) {
     return { ok: false, error: (err as Error).message ?? 'Moderation failed.' };
+  }
+}
+
+/**
+ * Re-run refunds for bookings that were cancelled as part of an event
+ * cancellation but whose refund failed back then (the failed cancel rolls back,
+ * so the booking is still CONFIRMED and the conditional cancel flip can be
+ * retried cleanly).
+ */
+export async function retryEventRefundsAction(eventId: string): Promise<AdminResult> {
+  try {
+    const admin = await assertAdmin();
+    const event = await prisma.event.findUnique({ where: { id: eventId } });
+    if (!event) return { ok: false, error: 'Event not found.' };
+    if (event.status !== 'CANCELLED') {
+      return { ok: false, error: 'Refunds can only be retried for cancelled events.' };
+    }
+
+    const confirmed = await prisma.booking.findMany({
+      where: { eventId, status: 'CONFIRMED' },
+      select: { id: true },
+    });
+    const refundFailures: string[] = [];
+    for (const booking of confirmed) {
+      try {
+        await cancelBooking({
+          bookingId: booking.id,
+          reason: 'Event cancelled — refund retry',
+          actorId: admin.id,
+          // Platform-initiated: the event is gone, the cutoff window is moot.
+          force: true,
+        });
+      } catch (err) {
+        console.error('Event cancellation → booking refund failed:', booking.id, err);
+        refundFailures.push(booking.id);
+      }
+    }
+
+    await prisma.auditLog.create({
+      data: {
+        actorId: admin.id,
+        action: 'EVENT_REFUND_RETRY',
+        entityType: 'Event',
+        entityId: eventId,
+        metadata: { reason: 'Refund retry after failed cancellation' },
+      },
+    });
+    revalidatePath('/admin');
+    revalidatePath('/organizer');
+    revalidatePath(`/events/${event.slug}`);
+
+    const failedRefunds = refundFailures.length > 0;
+    // The retry leg itself ran; surface any refunds that failed again instead
+    // of reporting unconditional success.
+    return {
+      ok: true,
+      ...(failedRefunds
+        ? {
+            error: `Refund retry completed with ${refundFailures.length} failure(s). Review the affected bookings manually.`,
+          }
+        : {}),
+      bookingsCancelled: confirmed.length - refundFailures.length,
+      refundFailures,
+    };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message ?? 'Refund retry failed.' };
   }
 }
 

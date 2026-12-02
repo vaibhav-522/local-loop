@@ -87,24 +87,15 @@ export const auth = betterAuth({
       },
       account: {
         create: {
-          after: async (account) => {
-            // Mirror the credential hash onto User.passwordHash (spec field).
-            if (account.providerId === 'credential' && account.password) {
-              await prisma.user.update({
-                where: { id: account.userId },
-                data: { passwordHash: account.password },
-              });
-            }
+          after: async () => {
+            // NOTE: the credential hash lives ONLY in the Account table (managed
+            // by better-auth). It is intentionally NOT mirrored onto User — that
+            // would duplicate sensitive data; never read it back from there.
           },
         },
         update: {
-          after: async (account) => {
-            if (account.providerId === 'credential' && account.password) {
-              await prisma.user.update({
-                where: { id: account.userId },
-                data: { passwordHash: account.password },
-              });
-            }
+          after: async () => {
+            // See create: no hash mirror onto User.
           },
         },
       },

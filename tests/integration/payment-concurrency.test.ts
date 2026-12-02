@@ -5,6 +5,7 @@ import { confirmSimulatedPayment } from '@/modules/bookings/payment';
 import {
   cleanupIntegrationRows,
   makeEvent,
+  makeHeldBooking,
   makeTicketType,
   makeUser,
   uniqueKey,
@@ -124,5 +125,66 @@ describe('simulated payment concurrency', () => {
     const payments = await prisma.payment.count({ where: { bookingId: second.booking.bookingId } });
     expect(untouched.status).toBe('PENDING');
     expect(payments).toBe(0);
+  });
+
+  it('refuses a SUCCESS payment when the event has been cancelled', async () => {
+    const user = await makeUser('CUSTOMER');
+    const event = await makeEvent();
+    const ticketType = await makeTicketType(event.id, { totalInventory: 10 });
+    const booking = await createBooking({
+      eventSlug: event.slug,
+      selections: [{ ticketTypeId: ticketType.id, quantity: 1 }],
+      customerName: 'Integration Tester',
+      customerEmail: `it-pay-blocked-${Math.random().toString(36).slice(2, 8)}@integration.test`,
+      user: { id: user.id, role: 'CUSTOMER' },
+      idempotencyKey: uniqueKey('pay-blocked'),
+    });
+
+    await prisma.event.update({ where: { id: event.id }, data: { status: 'CANCELLED' } });
+
+    await expect(
+      confirmSimulatedPayment({
+        bookingId: booking.bookingId,
+        outcome: 'SUCCESS',
+        idempotencyKey: uniqueKey('blocked-sale'),
+      }),
+    ).rejects.toThrow(/no longer open for bookings/i);
+
+    // The refused sale must not consume the hold.
+    const final = await prisma.booking.findUniqueOrThrow({
+      where: { id: booking.bookingId },
+      select: { status: true },
+    });
+    const stock = await prisma.ticketType.findUniqueOrThrow({ where: { id: ticketType.id } });
+    expect(final.status).toBe('PENDING');
+    expect(stock.reservedCount).toBe(1);
+  });
+
+  it('lets a customer back out of a hold on a cancelled event via CANCELLATION', async () => {
+    const event = await makeEvent();
+    const ticketType = await makeTicketType(event.id, { totalInventory: 10 });
+    const buyer = await makeUser('CUSTOMER');
+    const booking = await makeHeldBooking({
+      eventId: event.id,
+      ticketTypeId: ticketType.id,
+      quantity: 2,
+      userId: buyer.id,
+    });
+    await prisma.event.update({ where: { id: event.id }, data: { status: 'CANCELLED' } });
+
+    const result = await confirmSimulatedPayment({
+      bookingId: booking.id,
+      outcome: 'CANCELLATION',
+      idempotencyKey: uniqueKey('backout'),
+    });
+
+    expect(result.status).toBe('CANCELLED');
+    const final = await prisma.booking.findUniqueOrThrow({
+      where: { id: booking.id },
+      select: { status: true },
+    });
+    const stock = await prisma.ticketType.findUniqueOrThrow({ where: { id: ticketType.id } });
+    expect(final.status).toBe('CANCELLED');
+    expect(stock.reservedCount).toBe(0);
   });
 });

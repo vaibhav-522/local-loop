@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { prisma } from '@/lib/prisma';
 import { createBooking } from '@/modules/bookings/reservation';
-import { releaseExpiredHolds } from '@/modules/bookings/release-expired-holds';
+import { releaseExpiredHolds, releaseHoldsForEvent } from '@/modules/bookings/release-expired-holds';
 import {
   cleanupIntegrationRows,
   makeEvent,
@@ -107,5 +107,31 @@ describe('expired checkout holds', () => {
     expect(status.status).toBe('PENDING');
     expect(stock.reservedCount).toBe(2);
     expect(result.released).toBeGreaterThanOrEqual(0);
+  });
+
+  it('releaseHoldsForEvent returns stock for holds on a cancelled event', async () => {
+    const event = await makeEvent();
+    const ticketType = await makeTicketType(event.id, { totalInventory: 5 });
+    const held = await makeHeldBooking({
+      eventId: event.id,
+      ticketTypeId: ticketType.id,
+      quantity: 3,
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+    });
+
+    const released = await releaseHoldsForEvent(event.id, 'Event cancelled');
+    expect(released).toBe(1);
+
+    const booking = await prisma.booking.findUniqueOrThrow({
+      where: { id: held.id },
+      select: { status: true },
+    });
+    const stock = await prisma.ticketType.findUniqueOrThrow({ where: { id: ticketType.id } });
+    expect(booking.status).toBe('EXPIRED');
+    expect(stock.reservedCount).toBe(0);
+
+    // The release must be safe to re-run: nothing left to release.
+    const again = await releaseHoldsForEvent(event.id, 'Event cancelled');
+    expect(again).toBe(0);
   });
 });

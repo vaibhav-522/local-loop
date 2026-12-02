@@ -6,16 +6,20 @@
 
 interface Bucket {
   hits: number[];
+  /** Sliding window this bucket was created/used with. */
+  windowMs: number;
 }
 
 const store = new Map<string, Bucket>();
 let lastSweep = Date.now();
 
-function sweep(windowMs: number, now: number): void {
+function sweep(now: number): void {
   if (now - lastSweep < 60_000) return;
   lastSweep = now;
   for (const [key, bucket] of store) {
-    bucket.hits = bucket.hits.filter((t) => t + windowMs > now);
+    // Prune with EACH bucket's own window so a short-window bucket can never
+    // evict hits of a longer-window bucket (or vice versa) mid-flight.
+    bucket.hits = bucket.hits.filter((t) => t + bucket.windowMs > now);
     if (bucket.hits.length === 0) store.delete(key);
   }
 }
@@ -36,13 +40,14 @@ export function rateLimit(
   windowMs: number,
 ): RateLimitResult {
   const now = Date.now();
-  sweep(windowMs, now);
+  sweep(now);
 
   let bucket = store.get(key);
   if (!bucket) {
-    bucket = { hits: [] };
+    bucket = { hits: [], windowMs };
     store.set(key, bucket);
   }
+  bucket.windowMs = windowMs;
   bucket.hits = bucket.hits.filter((t) => t + windowMs > now);
 
   if (bucket.hits.length >= max) {

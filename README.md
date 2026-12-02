@@ -249,8 +249,8 @@ Free orders (subtotal 0) skip fees and tax entirely. Discounts never exceed subt
 
 1. **Select** ticket types/quantities on `/checkout/[eventSlug]`.
 2. `startBookingAction` → `createBooking()` validates the event's sales window and every line (`checkTicketQuantity`: active, sales window, min/max, stock), **locks** the ticket rows with `FOR UPDATE`, recomputes the price, and creates a `PENDING` booking with `reservedCount` incremented and a 15-minute `expiresAt`.
-3. **Pay** (simulated) → `confirmSimulatedPayment()` moves `PENDING → AWAITING_PAYMENT → CONFIRMED`, moves reserved units to `soldCount`, and issues one `Ticket` per attendee. Failure/cancellation releases the hold instead.
-4. **Expiry**: `npm run release:holds` (or the hold helper) frees expired holds and marks bookings `EXPIRED`.
+3. **Pay** (simulated) → `confirmSimulatedPayment()` moves `PENDING → AWAITING_PAYMENT → CONFIRMED`, moves reserved units to `soldCount`, and issues one `Ticket` per attendee. The event must be `PUBLISHED` for a successful sale — cancelled/unpublished events can no longer take money (failure/cancellation outcomes still settle the hold, so customers can back out). Failure/cancellation releases the hold instead.
+4. **Expiry**: `npm run release:holds` (or the hold helper) frees expired holds and marks bookings `EXPIRED`. When an event is cancelled/unpublished/rejected — or an organizer edits a live event back to review — `releaseHoldsForEvent` returns the outstanding holds.
 
 Every transition is recorded in `BookingStatusHistory`. Idempotency keys on both booking and payment make retries return the original result rather than double-booking or double-issuing tickets.
 
@@ -292,7 +292,7 @@ Ticket availability shown to buyers subtracts `soldCount + reservedCount` plus t
 
 ## 18. Admin workflow
 
-- **Moderation** — approve/reject/unpublish submitted events (rejection requires a reason).
+- **Moderation** — approve/reject/unpublish submitted events (approve may also re-publish an event that was previously unpublished; rejection requires a reason). Cancelling an event refunds confirmed bookings and releases outstanding holds; failed refunds are collected and can be retried via `retryEventRefundsAction`.
 - **Users** — change role or active status; a reason is mandatory and every change is audited.
 - **Categories** — create/edit categories and activation state.
 - **Settings** — edit branding and fee/tax/cutoff settings (numeric fields are stored as JSON numbers).
@@ -311,7 +311,7 @@ npm run dev               # not required: Playwright reuses it, or starts it its
 npm run test:e2e          # Playwright — 35 A–K specs × 2 projects (desktop + Pixel 7 mobile)
 ```
 
-The **unit** Vitest suite runs offline (no DB required). The **integration** Vitest suite (`tests/integration/**`) runs against the local PostgreSQL database and covers the security-critical and concurrency paths added with the fixes: booking/cancel ownership, hold expiry sweep, organizer create/edit/list permissions, and payment idempotency + race behaviour. Both suites together pass (66 tests total).
+The **unit** Vitest suite runs offline (no DB required). The **integration** Vitest suite (`tests/integration/**`) runs against the local PostgreSQL database and covers the security-critical and concurrency paths added with the fixes: booking/cancel ownership, hold expiry sweep, hold release for cancelled events, organizer create/edit/list permissions, and payment idempotency + race behaviour plus the event-status payment guard and hold-back-out outcomes. Both suites together pass (69 tests total).
 
 The Playwright suite (`tests/e2e/`) runs against the seeded `localloop` PostgreSQL database and covers all eleven flows A–K: homepage/discovery, event detail, registration, login, password reset, successful checkout with fee breakdown, failed/cancelled payments, owner-only QR tickets, exactly-once organizer check-in, and admin/role guards. Both `chromium` and `mobile-chromium` projects pass (70 tests total).
 
@@ -338,8 +338,8 @@ Rate limiting is enabled in production only: the e2e suite signs in through the 
 - Sign-up payload cannot set `role`/`isActive` (`input: false` on better-auth additional fields); guards re-read role **and** `isActive` from the database on every session resolution.
 - Checkout ownership: cancel/confirm enforce booking ownership (owner or ADMIN) plus reference binding; cancellation of a confirmed booking returns inventory and refunds.
 - Organizers create/edit via `requireRole(user, 'ORGANIZER')`; real ownership remains `requireOwner(user, <ownerId>)`. Organizers can no longer edit a live event (it returns to admin review).
-- Admin moderation actions are state-rule-bounded (approve only from SUBMITTED/REJECTED, etc.); admin event cancellation refunds confirmed bookings and releases outstanding holds (`releaseHoldsForEvent`).
-- Payment confirmation now refuses any booking whose event is not `PUBLISHED`; cancelled/unpublished events can no longer take money.
+- Admin moderation actions are state-rule-bounded (approve may come from `SUBMITTED`, `REJECTED` or `UNPUBLISHED`; unpublish/reject/cancel release outstanding holds); admin event cancellation refunds confirmed bookings and releases outstanding holds (`releaseHoldsForEvent`, now transactional per hold).
+- Payment confirmation refuses successful sales (`SUCCESS`) whose event is not `PUBLISHED`; cancelled/unpublished events can no longer take money, while failure/cancellation outcomes still settle the hold so customers can back out.
 - Admin platform settings writes are allowlisted; poster/gallery/category image URLs are validated to `/images/…` or absolute `https://` URLs.
 
 **Troubleshooting:**

@@ -92,7 +92,7 @@ export default async function BookingDetailPage({
           {booking.payments.length > 0 ? (
             <section className="rounded-lg border bg-card p-5 shadow-sm">
               <h2 className="mb-3 font-semibold">Payment</h2>
-              <p className="text-sm text-muted-foreground">
+              <div className="text-sm text-muted-foreground">
                 Mode: simulated · Status:{' '}
                 {booking.payments[0] ? (
                   <>
@@ -100,7 +100,7 @@ export default async function BookingDetailPage({
                     <span className="font-mono">{booking.payments[0].transactionReference}</span>
                   </>
                 ) : null}
-              </p>
+              </div>
             </section>
           ) : null}
         </div>

@@ -72,11 +72,10 @@ export const eventFormSchema = z
   .refine((e) => new Date(e.endAt).getTime() > new Date(e.startAt).getTime(), {
     message: 'End time must be after start time.',
     path: ['endAt'],
-  })
-  .refine((e) => new Date(e.startAt).getTime() > Date.now(), {
-    message: 'Start time must be in the future.',
-    path: ['startAt'],
   });
+  // NOTE: no "start in the future" rule here — new events are validated in
+  // createEventAction, while edits of live/reviewed events must be able to fix
+  // a typo even once the scheduled start time has passed.
 
 export type EventFormValues = z.infer<typeof eventFormSchema>;
 

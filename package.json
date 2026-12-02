@@ -19,7 +19,7 @@
     "db:seed": "tsx prisma/seed.ts",
     "db:reset": "prisma migrate reset --force",
     "db:studio": "prisma studio",
-    "release:holds": "tsx src/scripts/release-holds.ts"
+    "release:holds": "tsx --env-file=.env src/scripts/release-holds.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "7.0.9",

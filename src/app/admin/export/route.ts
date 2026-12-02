@@ -17,14 +17,16 @@ export async function GET(request: Request) {
   const to = url.searchParams.get('to');
   const where: Record<string, unknown> = {};
   if (from || to) {
-    const createdAt: Record<string, Date> = {};
-    if (from) createdAt.gte = new Date(from);
-    if (to) {
-      const end = new Date(to);
-      end.setHours(23, 59, 59, 999);
-      end.toISOString();
-      createdAt.lte = end;
+    // Strict date-only validation (YYYY-MM-DD) — an invalid value must be a
+    // clean 400, not an Invalid Date driving a Prisma query (and a 500).
+    const fromDay = from ? new Date(`${from}T00:00:00.000Z`) : null;
+    const toDay = to ? new Date(`${to}T23:59:59.999Z`) : null;
+    if ((from && Number.isNaN(fromDay!.getTime())) || (to && Number.isNaN(toDay!.getTime()))) {
+      return new Response('Invalid date range.', { status: 400 });
     }
+    const createdAt: Record<string, Date> = {};
+    if (from && fromDay) createdAt.gte = fromDay;
+    if (to && toDay) createdAt.lte = toDay;
     where.createdAt = createdAt;
   }
 
@@ -44,9 +46,11 @@ export async function GET(request: Request) {
     },
   });
 
+  /** Neutralize spreadsheet formula injection (=, +, - or @ leading cells). */
   function escapeCsv(v: unknown): string {
     const s = String(v ?? '');
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    const escaped = /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    return /^[=+\-@]/.test(escaped) ? `'${escaped}` : escaped;
   }
 
   const header = ['reference', 'event', 'customer', 'email', 'status', 'currency', 'total', 'created_at'];

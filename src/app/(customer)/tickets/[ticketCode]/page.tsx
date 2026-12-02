@@ -18,7 +18,12 @@ export default async function TicketPage({
   params: Promise<{ ticketCode: string }>;
 }) {
   const user = await getSessionUser();
-  if (!user) redirect('/login?next=/my-bookings');
+  if (!user) {
+    // Return the visitor to the ticket they were trying to open, not to a
+    // generic bookings page.
+    const { ticketCode } = await params;
+    redirect(`/login?next=${encodeURIComponent(`/tickets/${ticketCode}`)}`);
+  }
 
   const { ticketCode } = await params;
   const ticket = await getMyTicket(user.id, ticketCode);

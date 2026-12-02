@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
+import { getBookingSettings } from '@/modules/bookings/settings';
 import { assertTransition, isHoldActive, type BookingStatus } from '@/modules/bookings/state-machine';
 import type { PaymentOutcome } from '@/schemas/booking';
 
@@ -18,32 +19,71 @@ function makeTicketCode(): string {
 /**
  * Confirm a simulated payment for a PENDING/AWAITING_PAYMENT booking.
  *
- * - The booking row is locked with SELECT … FOR UPDATE first, so two concurrent
+ * - Lock ordering is uniform across the booking flows: TicketType rows (sorted)
+ *   are locked BEFORE the Booking row, which is itself locked before the
+ *   Event row — the same order createBooking() uses. No inverted lock
+ *   acquisition sequence can therefore deadlock against a checkout hold.
+ * - The booking row is locked with SELECT … FOR UPDATE, so two concurrent
  *   confirmations (even with DIFFERENT idempotency keys) are serialized: the
- *   loser sees a non-hold status and aborts instead of double-issuing tickets.
+ *   loser sees a terminal hold status and aborts instead of double-issuing tickets.
  * - Idempotent on `idempotencyKey` (stored as Payment.transactionReference);
  *   replaying the same key returns the original outcome, never double-issues,
  *   and is rejected if that key belongs to a different booking.
  * - Status flips are conditional (WHERE status = <read status>) as a second
- *   line of defence before any inventory accounting happens.
+ *   line of defence before any inventory or ticket is moved.
  * - SUCCESS: booking → CONFIRMED, reserved → sold, per-attendee Ticket rows issued.
+ *   Requires a live hold (PENDING/AWAITING_PAYMENT before expiresAt).
  * - FAILURE/CANCELLATION: booking → FAILED/CANCELLED, hold released, no tickets.
+ *   Settleable from any live hold — including one that already passed its
+ *   expiresAt but has not been swept yet — because no money moved in.
+ * - A FAILED booking never held stock; an explicit retry re-arms a fresh hold
+ *   (FAILED → AWAITING_PAYMENT) before the outcome is settled.
  * - ALL outcomes are recorded in BookingStatusHistory + a Payment row.
+ * - The event must be PUBLISHED before a sale (SUCCESS) is accepted; a stopped
+ *   event never takes new money. FAILED/CANCELLATION outcomes only settle the
+ *   hold, so they remain available for back-outs/failures on stopped events.
  */
 export async function confirmSimulatedPayment(input: {
   bookingId: string;
   outcome: PaymentOutcome;
   idempotencyKey: string;
 }): Promise<ConfirmPaymentResult> {
+  const settings = await getBookingSettings();
+
   return prisma.$transaction(async (tx) => {
-    // 1. Serialize on the booking row before reading any payment state.
+    const booking = await tx.booking.findUnique({
+      where: { id: input.bookingId },
+      include: { items: true, event: { select: { id: true, status: true } } },
+    });
+    if (!booking) throw new Error('Booking not found.');
+
+    // Lock every affected ticket row in a deterministic (sorted) order BEFORE
+    // touching the booking row — same ordering createBooking() uses.
+    const ids = [...new Set(booking.items.map((i) => i.ticketTypeId))].sort();
+    if (ids.length > 0) {
+      await tx.$queryRawUnsafe(
+        `SELECT id FROM "TicketType" WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
+        ids,
+      );
+    }
+
+    // Serialize on the booking row before reading any payment state.
     const lock = await tx.$queryRawUnsafe<{ id: string }[]>(
       'SELECT id FROM "Booking" WHERE id = $1 FOR UPDATE',
       input.bookingId,
     );
     if (lock.length === 0) throw new Error('Booking not found.');
 
-    // 2. Idempotent replay (visible now that any racing writer has committed).
+    // Re-read under the lock so decisions use committed, current state.
+    const current = await tx.booking.findUnique({
+      where: { id: input.bookingId },
+      include: { items: true, event: { select: { id: true, status: true } } },
+    });
+    if (!current) throw new Error('Booking not found.');
+
+    const bookingNow = current;
+
+    // Idempotent replay (visible now that any racing writer has committed).
     const prior = await tx.payment.findUnique({
       where: { transactionReference: input.idempotencyKey },
       include: { booking: { select: { bookingReference: true } } },
@@ -72,80 +112,138 @@ export async function confirmSimulatedPayment(input: {
       };
     }
 
-    const booking = await tx.booking.findUnique({
-      where: { id: input.bookingId },
-      include: { items: true, event: { select: { status: true } } },
-    });
-    if (!booking) throw new Error('Booking not found.');
+    // Serialize against the admin cancellation/refund leg: the event row is
+    // locked FOR SHARE, so a moderation transaction that flips the event to a
+    // cancelled/unpublished state and refunds cannot interleave with a sale
+    // that is about to read (and act on) the event status.
+    const eventLock = await tx.$queryRawUnsafe<{ id: string }[]>(
+      'SELECT id FROM "Event" WHERE id = $1 FOR SHARE',
+      bookingNow.event.id,
+    );
+    if (eventLock.length === 0) throw new Error('Event not found.');
+
+    const status = bookingNow.status as BookingStatus;
+    const ok = input.outcome === 'SUCCESS';
 
     // A cancelled or unpublished event must never accept new money: holds for
-    // those events are released at cancellation/unpublish time, and this
-    // guard is the final defence before any inventory or ticket is moved.
-    if (booking.event.status !== 'PUBLISHED') {
+    // those events are released at cancellation/unpublish time, and this is the
+    // final defence before any inventory or ticket is moved. Only a real sale
+    // (SUCCESS) is refused — FAILED/CANCELLATION outcomes never move money in,
+    // so customers must still be able to back out of or fail their own hold on
+    // a stopped event.
+    if (ok && bookingNow.event.status !== 'PUBLISHED') {
       throw new Error('This event is no longer open for bookings.');
     }
 
-    const status = booking.status as BookingStatus;
-
-    // Already-processed (a concurrent confirmation won the race) vs expired hold.
-    if (!isHoldActive(status, booking.expiresAt)) {
-      if (status === 'CONFIRMED' || status === 'CANCELLED' || status === 'EXPIRED') {
-        throw new Error('This booking has already been processed.');
-      }
-      throw new Error('This booking hold has expired. Please start a new booking.');
+    // Terminal states accept nothing further.
+    if (status === 'CONFIRMED' || status === 'CANCELLED' || status === 'EXPIRED') {
+      throw new Error('This booking has already been processed.');
     }
 
-    const ok = input.outcome === 'SUCCESS';
-    const nextStatus: BookingStatus = ok
-      ? 'CONFIRMED'
-      : input.outcome === 'FAILURE'
-        ? 'FAILED'
-        : 'CANCELLED';
+    let fromStatus: BookingStatus = status;
+    let expiresAt = bookingNow.expiresAt;
 
-    // Validate both legs of the two-step transition.
-    assertTransition(status, 'AWAITING_PAYMENT');
-    assertTransition('AWAITING_PAYMENT', nextStatus);
+    // Retry leg: a FAILED booking never held (or has already released) stock —
+    // an explicit retry re-arms a fresh hold before the outcome is settled.
+    if (status === 'FAILED') {
+      const nextStatus: BookingStatus = 'AWAITING_PAYMENT';
+      assertTransition('FAILED', nextStatus);
+      const expiresAtNew = new Date(Date.now() + settings.checkoutHoldMinutes * 60_000);
+      const flipped = await tx.booking.updateMany({
+        where: { id: bookingNow.id, status: 'FAILED' },
+        data: {
+          status: nextStatus,
+          expiresAt: expiresAtNew,
+          cancelReason: null,
+          cancelledAt: null,
+          confirmedAt: null,
+        },
+      });
+      if (flipped.count === 0) throw new Error('This booking has already been processed.');
+      await tx.bookingStatusHistory.create({
+        data: {
+          bookingId: bookingNow.id,
+          previousStatus: 'FAILED',
+          newStatus: nextStatus,
+          reason: 'Retry: payment hold re-armed',
+        },
+      });
+      fromStatus = nextStatus;
+      expiresAt = expiresAtNew;
+    }
 
-    // Conditional flips — count === 0 means someone else changed the row.
-    const step1 = await tx.booking.updateMany({
-      where: { id: booking.id, status },
-      data: { status: 'AWAITING_PAYMENT' },
-    });
-    if (step1.count === 0) throw new Error('This booking has already been processed.');
-    await tx.bookingStatusHistory.create({
-      data: {
-        bookingId: booking.id,
-        previousStatus: status,
-        newStatus: 'AWAITING_PAYMENT',
-        reason: 'Payment submitted (simulated)',
-      },
-    });
+    if (fromStatus !== 'AWAITING_PAYMENT') {
+      const step1 = await tx.booking.updateMany({
+        where: { id: bookingNow.id, status: fromStatus },
+        data: { status: 'AWAITING_PAYMENT' },
+      });
+      if (step1.count === 0) throw new Error('This booking has already been processed.');
+      await tx.bookingStatusHistory.create({
+        data: {
+          bookingId: bookingNow.id,
+          previousStatus: fromStatus,
+          newStatus: 'AWAITING_PAYMENT',
+          reason: 'Payment submitted (simulated)',
+        },
+      });
+    }
 
-    const step2 = await tx.booking.updateMany({
-      where: { id: booking.id, status: 'AWAITING_PAYMENT' },
-      data: {
-        status: nextStatus,
-        ...(ok ? { confirmedAt: new Date() } : {}),
-        ...(!ok ? { cancelReason: `Simulated payment ${input.outcome.toLowerCase()}` } : {}),
-      },
-    });
-    if (step2.count === 0) throw new Error('This booking has already been processed.');
-    await tx.bookingStatusHistory.create({
-      data: {
-        bookingId: booking.id,
-        previousStatus: 'AWAITING_PAYMENT',
-        newStatus: nextStatus,
-        reason: `Simulated payment ${input.outcome.toLowerCase()}`,
-      },
-    });
+    if (ok) {
+      // A sale requires a live hold. (A FAILED retry has just been re-armed, so
+      // this is only reachable from PENDING/AWAITING_PAYMENT.)
+      if (!isHoldActive(fromStatus, expiresAt, new Date())) {
+        throw new Error('This booking hold has expired. Please start a new booking.');
+      }
+      // PENDING → AWAITING_PAYMENT → CONFIRMED (two legal steps; the step above
+      // already moved PENDING → AWAITING_PAYMENT when needed).
+      assertTransition(fromStatus, 'AWAITING_PAYMENT');
+      assertTransition('AWAITING_PAYMENT', 'CONFIRMED');
+
+      const step2 = await tx.booking.updateMany({
+        where: { id: bookingNow.id, status: 'AWAITING_PAYMENT' },
+        data: { status: 'CONFIRMED', confirmedAt: new Date() },
+      });
+      if (step2.count === 0) throw new Error('This booking has already been processed.');
+      await tx.bookingStatusHistory.create({
+        data: {
+          bookingId: bookingNow.id,
+          previousStatus: 'AWAITING_PAYMENT',
+          newStatus: 'CONFIRMED',
+          reason: 'Simulated payment succeeded',
+        },
+      });
+    } else {
+      const nextStatus: BookingStatus = input.outcome === 'FAILURE' ? 'FAILED' : 'CANCELLED';
+      // FAILURE/CANCELLATION only settle the hold — the hold may already be
+      // past its expiry (not yet swept), which must not block a back-out/failed
+      // payment from settling.
+      assertTransition(fromStatus, nextStatus);
+      const step2 = await tx.booking.updateMany({
+        where: { id: bookingNow.id, status: 'AWAITING_PAYMENT' },
+        data: {
+          status: nextStatus,
+          cancelReason: `Simulated payment ${input.outcome.toLowerCase()}`,
+          ...(nextStatus === 'CANCELLED' ? { cancelledAt: new Date() } : {}),
+        },
+      });
+      if (step2.count === 0) throw new Error('This booking has already been processed.');
+      await tx.bookingStatusHistory.create({
+        data: {
+          bookingId: bookingNow.id,
+          previousStatus: 'AWAITING_PAYMENT',
+          newStatus: nextStatus,
+          reason: `Simulated payment ${input.outcome.toLowerCase()}`,
+        },
+      });
+    }
 
     await tx.payment.create({
       data: {
-        bookingId: booking.id,
+        bookingId: bookingNow.id,
         provider: 'simulation',
         mode: 'SIMULATED',
-        amountMinor: booking.totalMinor,
-        currency: booking.currency,
+        amountMinor: bookingNow.totalMinor,
+        currency: bookingNow.currency,
         status: ok ? 'SUCCEEDED' : input.outcome === 'FAILURE' ? 'FAILED' : 'CANCELLED',
         transactionReference: input.idempotencyKey,
         failureReason: ok ? null : `Simulated ${input.outcome.toLowerCase()}`,
@@ -155,7 +253,7 @@ export async function confirmSimulatedPayment(input: {
 
     const ticketCodes: string[] = [];
     if (ok) {
-      for (const item of booking.items) {
+      for (const item of bookingNow.items) {
         // Reserved → sold; inventory accounting moves to the sold counter.
         await tx.ticketType.update({
           where: { id: item.ticketTypeId },
@@ -173,7 +271,7 @@ export async function confirmSimulatedPayment(input: {
       }
     } else {
       // Release the hold.
-      for (const item of booking.items) {
+      for (const item of bookingNow.items) {
         await tx.ticketType.update({
           where: { id: item.ticketTypeId },
           data: { reservedCount: { decrement: item.quantity } },
@@ -182,8 +280,8 @@ export async function confirmSimulatedPayment(input: {
     }
 
     return {
-      status: ok ? 'CONFIRMED' : nextStatus,
-      bookingReference: booking.bookingReference,
+      status: ok ? 'CONFIRMED' : (input.outcome === 'FAILURE' ? 'FAILED' : 'CANCELLED'),
+      bookingReference: bookingNow.bookingReference,
       ticketCodes,
       transactionReference: input.idempotencyKey,
     };

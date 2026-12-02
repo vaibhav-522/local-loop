@@ -6,6 +6,8 @@ import { prisma } from '@/lib/prisma';
 import { requireOwner, requireRole } from '@/lib/permissions';
 import { eventFormSchema, ticketTypeFormSchema } from '@/schemas/event';
 import { recomputeEventMinPrice } from '@/modules/events/min-price';
+import { releaseHoldsForEvent } from '@/modules/bookings/release-expired-holds';
+import { zonedDateTimeToUtc } from '@/lib/dates';
 
 export interface ActionResult {
   ok: boolean;
@@ -51,6 +53,11 @@ export async function createEventAction(input: Record<string, unknown>): Promise
     return { ok: false, error: parsed.error.issues[0]?.message ?? 'Invalid event details.' };
   }
   const d = parsed.data;
+  // New events must start in the future; edits of live events may correct a
+  // past timestamp (e.g. a typo in the date that already passed).
+  if (new Date(d.startAt).getTime() <= Date.now()) {
+    return { ok: false, error: 'Start time must be in the future.' };
+  }
   let slug = d.slug?.trim() || slugify(d.title);
   if (!slug) return { ok: false, error: 'Could not derive a valid slug.' };
 
@@ -75,8 +82,8 @@ export async function createEventAction(input: Record<string, unknown>): Promise
         latitude: d.latitude ?? null,
         longitude: d.longitude ?? null,
         timezone: d.timezone || 'Asia/Kolkata',
-        startAt: new Date(d.startAt),
-        endAt: new Date(d.endAt),
+        startAt: zonedDateTimeToUtc(d.startAt, d.timezone || 'Asia/Kolkata'),
+        endAt: zonedDateTimeToUtc(d.endAt, d.timezone || 'Asia/Kolkata'),
         ageRestriction: d.ageRestriction ?? null,
         accessibilityInfo: d.accessibilityInfo ?? null,
         cancellationPolicy: d.cancellationPolicy,
@@ -116,34 +123,38 @@ export async function updateEventAction(
   }
   const d = parsed.data;
   try {
-    await prisma.event.update({
-      where: { id: eventId },
-      data: {
-        categoryId: d.categoryId,
-        title: d.title,
-        summary: d.summary,
-        description: d.description,
-        posterUrl: d.posterUrl?.trim() || '/images/placeholders/default.svg',
-        venueName: d.venueName,
-        address: d.address,
-        city: d.city,
-        postalCode: d.postalCode ?? null,
-        latitude: d.latitude ?? null,
-        longitude: d.longitude ?? null,
-        timezone: d.timezone || 'Asia/Kolkata',
-        startAt: new Date(d.startAt),
-        endAt: new Date(d.endAt),
-        ageRestriction: d.ageRestriction ?? null,
-        accessibilityInfo: d.accessibilityInfo ?? null,
-        cancellationPolicy: d.cancellationPolicy,
-      },
+    // The content update and the live→review status flip are ONE transaction:
+    // an edited PUBLISHED event can never be observed half-written.
+    const isLiveEdit = owner.event.status === 'PUBLISHED';
+    await prisma.$transaction(async (tx) => {
+      await tx.event.update({
+        where: { id: eventId },
+        data: {
+          categoryId: d.categoryId,
+          title: d.title,
+          summary: d.summary,
+          description: d.description,
+          posterUrl: d.posterUrl?.trim() || '/images/placeholders/default.svg',
+          venueName: d.venueName,
+          address: d.address,
+          city: d.city,
+          postalCode: d.postalCode ?? null,
+          latitude: d.latitude ?? null,
+          longitude: d.longitude ?? null,
+          timezone: d.timezone || 'Asia/Kolkata',
+          startAt: zonedDateTimeToUtc(d.startAt, d.timezone || 'Asia/Kolkata'),
+          endAt: zonedDateTimeToUtc(d.endAt, d.timezone || 'Asia/Kolkata'),
+          ageRestriction: d.ageRestriction ?? null,
+          accessibilityInfo: d.accessibilityInfo ?? null,
+          cancellationPolicy: d.cancellationPolicy,
+          status: isLiveEdit ? 'SUBMITTED' : owner.event.status,
+          publishedAt: isLiveEdit ? null : owner.event.publishedAt,
+        },
+      });
     });
 
-    // A live event is approved content: date/venue/city changes must not slip
-    // past review. Editing a PUBLISHED event returns it to the admin queue.
     let message: string | undefined;
-    if (owner.event.status === 'PUBLISHED') {
-      await prisma.event.update({ where: { id: eventId }, data: { status: 'SUBMITTED' } });
+    if (isLiveEdit) {
       await prisma.auditLog.create({
         data: {
           actorId: owner.user.id,
@@ -153,8 +164,10 @@ export async function updateEventAction(
           metadata: { reason: 'Live event edited — returned to review' },
         },
       });
-      message =
-        'Saved. Because this event is live, your changes were sent back to admin review.';
+      // The event is no longer sellable while it waits for re-review — any
+      // outstanding checkout holds are dead and must be returned to stock.
+      await releaseHoldsForEvent(eventId);
+      message = 'Saved. Because this event is live, your changes were sent back to admin review.';
       revalidatePath('/admin');
       revalidatePath(`/events/${owner.event.slug}`);
     }
@@ -184,7 +197,12 @@ export async function submitEventAction(eventId: string): Promise<ActionResult> 
       data: { status: 'SUBMITTED', rejectionReason: null },
     });
     await prisma.auditLog.create({
-      data: { actorId: (await getSessionUser())!.id, action: 'EVENT_SUBMITTED', entityType: 'Event', entityId: eventId },
+      data: {
+        actorId: (await getSessionUser())!.id,
+        action: 'EVENT_SUBMITTED',
+        entityType: 'Event',
+        entityId: eventId,
+      },
     });
     revalidatePath('/organizer');
     revalidatePath('/admin');
@@ -200,7 +218,12 @@ export async function createTicketTypeAction(
   input: Record<string, unknown>,
 ): Promise<ActionResult> {
   try {
-    await ownedEvent(eventId);
+    const { event } = await ownedEvent(eventId);
+    // Ticket types only enter the pipeline while the event is still a draft;
+    // additions to submitted/published events must go through review.
+    if (event.status !== 'DRAFT') {
+      return { ok: false, error: 'Add ticket types only while the event is a draft.' };
+    }
   } catch (err) {
     return { ok: false, error: (err as Error).message };
   }
@@ -210,6 +233,13 @@ export async function createTicketTypeAction(
   }
   const d = parsed.data;
   try {
+    if (d.minPerOrder > d.totalInventory) {
+      return { ok: false, error: 'Minimum per order cannot exceed total inventory.' };
+    }
+    const eventForWindow = await prisma.event.findUnique({ where: { id: eventId } });
+    if (eventForWindow && new Date(d.salesEndAt).getTime() > eventForWindow.startAt.getTime()) {
+      return { ok: false, error: 'Sales must end before the event starts.' };
+    }
     const tt = await prisma.ticketType.create({
       data: {
         eventId,
@@ -220,8 +250,8 @@ export async function createTicketTypeAction(
         totalInventory: d.totalInventory,
         minPerOrder: d.minPerOrder ?? 1,
         maxPerOrder: d.maxPerOrder ?? 10,
-        salesStartAt: new Date(d.salesStartAt),
-        salesEndAt: new Date(d.salesEndAt),
+        salesStartAt: zonedDateTimeToUtc(d.salesStartAt, eventForWindow?.timezone || 'Asia/Kolkata'),
+        salesEndAt: zonedDateTimeToUtc(d.salesEndAt, eventForWindow?.timezone || 'Asia/Kolkata'),
         isActive: d.isActive ?? true,
       },
     });
