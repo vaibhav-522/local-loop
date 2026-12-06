@@ -88,20 +88,64 @@ export async function moderateEventAction(
     const isReject = decision === 'REJECT';
     const isUnpublish = decision === 'UNPUBLISH';
     const shouldRefund = isCancel || isReject;
+    const shouldReleaseHolds = isCancel || isReject || isUnpublish;
 
-    // Cancelling a live event must not leave customers holding tickets. The
-    // cancel/refund/inventory leg itself is a single transaction inside
-    // cancelBooking(); releasing the dead holds is its own (now transactional)
-    // release. Unpublishing or rejecting a sellable event also kills holds.
+    // REJECT is a content decision, not a bulk refund. A live edit puts a
+    // previously-published event (with its confirmed bookings intact) into
+    // SUBMITTED — rejecting it would wipe every attendee while the organizer
+    // could simply resubmit. Send the operator to CANCEL (the explicit,
+    // refunding decision) or APPROVE instead.
+    if (isReject) {
+      const confirmedCount = await prisma.booking.count({
+        where: { eventId, status: 'CONFIRMED' },
+      });
+      if (confirmedCount > 0) {
+        return {
+          ok: false,
+          error: `This event has ${confirmedCount} confirmed booking(s). Rejecting would refund every attendee — use Cancel to refund and stop the event, or Approve to keep it live.`,
+        };
+      }
+    }
+
+    // The decision FIRST, as its own transaction: flipping the event row
+    // serializes against any in-flight payment (which takes the Event lock
+    // FOR SHARE inside its transaction), so a confirmation either commits
+    // before the flip — and is then picked up by the refund sweep below — or
+    // observes the new status and fails the PUBLISHED guard. Refunding first
+    // would leave a window where a payment confirms after the list is read
+    // and is never refunded; it would also leave refunded bookings on a still-
+    // live event if this status write failed. The flip is conditional on the
+    // status we validated above so a concurrent decision cannot be overwritten.
+    const decisionTx = await prisma.$transaction(async (tx) => {
+      const flipped = await tx.event.updateMany({
+        where: { id: eventId, status: event.status },
+        data: {
+          status: next,
+          rejectionReason: isReject ? reason : null,
+          ...(decision === 'APPROVE' ? { publishedAt: new Date() } : {}),
+        },
+      });
+      if (flipped.count === 0) return false;
+      await tx.auditLog.create({
+        data: {
+          actorId: admin.id,
+          action: `EVENT_${decision}`,
+          entityType: 'Event',
+          entityId: eventId,
+          metadata: { reason: reason ?? null, from: event.status, to: next },
+        },
+      });
+      return true;
+    });
+    if (!decisionTx) {
+      return { ok: false, error: 'The event changed state while you were deciding. Refresh and try again.' };
+    }
+
     let bookingsCancelled = 0;
     const refundFailures: string[] = [];
-    // Cancelling or rejecting a live event must not leave customers holding
-    // tickets with money on the way out: refund every confirmed booking and
-    // release the now-dead outstanding holds.
-    //
-    // Ordering note: the refund/cancel leg runs BEFORE the event status flip so
-    // lock acquisition order stays consistent with the booking flows (TicketType
-    // → Booking → Event) instead of inverting on the event-first update.
+    // The event is already in its terminal state: a stopped event must not
+    // leave customers holding tickets with money on the way out — refund
+    // every confirmed booking.
     if (shouldRefund) {
       const confirmed = await prisma.booking.findMany({
         where: { eventId, status: 'CONFIRMED' },
@@ -123,34 +167,13 @@ export async function moderateEventAction(
           refundFailures.push(booking.id);
         }
       }
-      // The event is cancelled, rejected or unpublished — every remaining
-      // checkout hold is dead and must be returned to inventory (and those
-      // bookings marked EXPIRED).
-      if (isCancel || isUnpublish || isReject) {
-        await releaseHoldsForEvent(eventId);
-      }
     }
-
-    // The decision itself: status flip + audit entry, written atomically.
-    await prisma.$transaction(async (tx) => {
-      await tx.event.update({
-        where: { id: eventId },
-        data: {
-          status: next,
-          rejectionReason: decision === 'REJECT' ? reason : null,
-          ...(decision === 'APPROVE' ? { publishedAt: new Date() } : {}),
-        },
-      });
-      await tx.auditLog.create({
-        data: {
-          actorId: admin.id,
-          action: `EVENT_${decision}`,
-          entityType: 'Event',
-          entityId: eventId,
-          metadata: { reason: reason ?? null, from: event.status, to: next },
-        },
-      });
-    });
+    // Cancelled, rejected or unpublished — every remaining checkout hold is dead
+    // and must be returned to inventory (and those bookings marked EXPIRED).
+    // UNPUBLISH is included: holds on an unpublished event can never convert.
+    if (shouldReleaseHolds) {
+      await releaseHoldsForEvent(eventId, `Event ${DECISION_PAST[decision] ?? 'stopped'}`);
+    }
 
     revalidatePath('/admin');
     revalidatePath('/organizer');

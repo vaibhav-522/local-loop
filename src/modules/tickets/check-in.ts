@@ -46,6 +46,12 @@ export async function checkInTicket(input: {
       ticket.bookingItem.booking.event.organizerId,
     );
 
+    // A ticket under a non-confirmed booking is never valid for entry (a
+    // cancelled/refunded booking must not scan in, even for legacy rows that
+    // still carry an older ticket status).
+    if (ticket.bookingItem.booking.status !== 'CONFIRMED') {
+      return { ticketCode: input.ticketCode, status: 'CANCELLED', checkedInAt: null };
+    }
     if (ticket.status === 'CANCELLED') {
       return { ticketCode: input.ticketCode, status: 'CANCELLED', checkedInAt: null };
     }

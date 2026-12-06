@@ -112,13 +112,14 @@ export default async function EditEventPage({
                   eventId={event.id}
                   ticketTypeId={t.id}
                   isActive={t.isActive}
+                  timezone={event.timezone}
                 />
               </li>
             ))}
           </ul>
           <div className="mt-6">
             <h3 className="mb-3 text-sm font-semibold">Add ticket type</h3>
-            <TicketTypeForm eventId={event.id} />
+            <TicketTypeForm eventId={event.id} timezone={event.timezone} />
           </div>
         </section>
       </div>

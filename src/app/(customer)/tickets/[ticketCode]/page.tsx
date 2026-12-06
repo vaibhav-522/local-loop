@@ -91,12 +91,19 @@ export default async function TicketPage({
             </div>
           </div>
 
-          {ticket.status === 'CHECKED_IN' ? (
+          {/* A refunded/cancelled booking must never present as a valid pass —
+              even for a legacy row whose ticket status still reads CHECKED_IN. */}
+          {booking.status !== 'CONFIRMED' ? (
+            <p className="mt-6 rounded-md bg-destructive/10 p-3 text-center text-sm text-destructive">
+              The booking for this ticket was {booking.status === 'CANCELLED' ? 'cancelled and refunded' : 'closed'} — this ticket is no longer valid for entry.
+            </p>
+          ) : null}
+          {booking.status === 'CONFIRMED' && ticket.status === 'CHECKED_IN' ? (
             <p className="mt-6 rounded-md bg-success/10 p-3 text-center text-sm text-success">
               This ticket has been checked in at {ticket.checkedInAt?.toLocaleString('en-IN')}.
             </p>
           ) : null}
-          {ticket.status === 'CANCELLED' ? (
+          {booking.status === 'CONFIRMED' && ticket.status === 'CANCELLED' ? (
             <p className="mt-6 rounded-md bg-destructive/10 p-3 text-center text-sm text-destructive">
               This ticket has been cancelled and is no longer valid.
             </p>

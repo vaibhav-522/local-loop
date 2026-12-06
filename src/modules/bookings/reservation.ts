@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
 import { calculateOrderPrice, type PricingResult } from '@/modules/bookings/pricing';
 import { checkTicketQuantity, isEventBookable, type TicketTypeRules } from '@/modules/bookings/inventory-rules';
-import { getBookingSettings, type BookingSettings } from '@/modules/bookings/settings';
+import { getBookingSettings } from '@/modules/bookings/settings';
 import { releaseExpiredHoldsTx } from '@/modules/bookings/release-expired-holds';
 import type { SessionUser } from '@/lib/permissions';
 import type { Prisma } from '@/generated/prisma/client';
@@ -49,28 +49,94 @@ function toRules(t: {
 
 type HeldBooking = Prisma.BookingGetPayload<{ include: { items: true } }>;
 
-/** Turn a persisted hold into the public hold result, pricing from snapshots. */
-function resultFromBooking(found: HeldBooking, settings: BookingSettings): CreateBookingResult {
+/**
+ * Turn a persisted hold into the public hold result.
+ *
+ * Only a LIVE hold (PENDING/AWAITING_PAYMENT with an expiry still in the
+ * future) may be replayed — otherwise the UI would walk a customer to the
+ * payment step with an already-dead booking and fail there. Pricing comes
+ * from the STORED subtotal/fee/tax/total columns, not a fresh calculation:
+ * the amounts locked in at reservation time are what the customer must see,
+ * even if platform settings changed in between.
+ */
+function resultFromBooking(found: HeldBooking): CreateBookingResult {
   const expiresAt = found.expiresAt;
-  if (!expiresAt) throw new BookingError('This booking hold has expired.', 'HOLD_EXPIRED', 410);
+  const isLive =
+    (found.status === 'PENDING' || found.status === 'AWAITING_PAYMENT') &&
+    expiresAt !== null &&
+    expiresAt.getTime() > Date.now();
+  if (!isLive) {
+    if (found.status === 'CONFIRMED') {
+      throw new BookingError(
+        'This booking is already confirmed — open My bookings to view your tickets.',
+        'ALREADY_CONFIRMED',
+        409,
+      );
+    }
+    throw new BookingError(
+      'This booking hold is no longer active. Please start a new booking.',
+      'HOLD_EXPIRED',
+      410,
+    );
+  }
 
-  const pricing = calculateOrderPrice(
-    found.items.map((i) => ({
+  const pricing: PricingResult = {
+    lines: found.items.map((i) => ({
       ticketName: i.ticketNameSnapshot,
       unitPriceMinor: i.unitPriceMinor,
       quantity: i.quantity,
       lineTotalMinor: i.lineTotalMinor,
     })),
-    found.currency,
-    settings,
-    found.discountMinor,
-  );
+    subtotalMinor: found.subtotalMinor,
+    feeMinor: found.feeMinor,
+    taxMinor: found.taxMinor,
+    discountMinor: found.discountMinor,
+    totalMinor: found.totalMinor,
+    totalQuantity: found.items.reduce((n, i) => n + i.quantity, 0),
+    currency: found.currency,
+  };
   return {
     bookingId: found.id,
     reference: found.bookingReference,
     expiresAt,
     pricing,
   };
+}
+
+/**
+ * An idempotency key identifies ONE order. Reject a replay whose selections or
+ * owning user differ from what the key originally created — otherwise the key
+ * could be used to read another customer's hold or to swap a cheaper order in.
+ */
+function assertSameOrder(
+  existing: HeldBooking,
+  input: {
+    selections: { ticketTypeId: string; quantity: number }[];
+    user: SessionUser | null;
+  },
+): void {
+  const wanted = new Map<string, number>();
+  for (const s of input.selections) {
+    wanted.set(s.ticketTypeId, (wanted.get(s.ticketTypeId) ?? 0) + s.quantity);
+  }
+  const have = new Map(existing.items.map((i) => [i.ticketTypeId, i.quantity]));
+  const matchesSelections =
+    wanted.size === have.size &&
+    [...wanted].every(([ticketTypeId, quantity]) => have.get(ticketTypeId) === quantity);
+  if (!matchesSelections) {
+    throw new BookingError(
+      'This booking key was already used for a different set of tickets.',
+      'IDEMPOTENCY_KEY_REUSE',
+      409,
+    );
+  }
+  if ((existing.userId ?? null) !== (input.user?.id ?? null)) {
+    throw new BookingError(
+      'This booking key belongs to a different customer.',
+      'IDEMPOTENCY_KEY_REUSE',
+      409,
+    );
+  }
 }
 
 /**
@@ -81,10 +147,12 @@ function resultFromBooking(found: HeldBooking, settings: BookingSettings): Creat
  * - Uses a Prisma interactive transaction; row-level locks on TicketType via
  *   SELECT … FOR UPDATE (sorted) ensure concurrent holds cannot oversell and
  *   never deadlock against another flow that locks TicketType before Booking.
- * - Idempotency key makes retries safe: an existing booking for the same event
- *   is returned as-is (with an event-mismatch check), and a lost create race
- *   (unique-constraint violation on the key) resolves into a replay of the
- *   winner instead of surfacing a raw 500 to the customer.
+ * - Idempotency key makes retries safe: an existing booking for the same event,
+ *   same selections and same owner is replayed only while its hold is still
+ *   live (stored totals, no re-pricing); a key reused across events, orders or
+ *   customers is rejected, and a lost create race (unique-constraint violation
+ *   on the key) resolves into a replay of the winner instead of surfacing a
+ *   raw 500 to the customer.
  */
 export async function createBooking(input: {
   eventSlug: string;
@@ -124,7 +192,8 @@ export async function createBooking(input: {
             409,
           );
         }
-        return resultFromBooking(existing, settings);
+        assertSameOrder(existing, input);
+        return resultFromBooking(existing);
       }
 
       // Lock all affected ticket rows in a deterministic order to avoid deadlocks.
@@ -177,9 +246,20 @@ export async function createBooking(input: {
         });
       }
 
-      const currency = pricingLines
-        .map((l) => byId.get(l.ticketTypeId))
-        .find((t): t is NonNullable<typeof t> => Boolean(t))?.currency ?? settings.defaultCurrency;
+      const currencies = [
+        ...new Set(
+          pricingLines.map((l) => byId.get(l.ticketTypeId)?.currency ?? settings.defaultCurrency),
+        ),
+      ];
+      if (currencies.length > 1) {
+        // Fees/taxes are per-order; mixing currencies would silently price the
+        // cart in whichever ticket happened to be read first.
+        throw new BookingError(
+          'All tickets in one order must use the same currency.',
+          'MIXED_CURRENCY',
+        );
+      }
+      const currency = currencies[0] ?? settings.defaultCurrency;
 
       const pricing = calculateOrderPrice(
         pricingLines.map(({ ticketName, unitPriceMinor, quantity, lineTotalMinor }) => ({
@@ -247,13 +327,24 @@ export async function createBooking(input: {
   } catch (err) {
     // Lost an idempotency race (two checkouts, same key): the unique constraint
     // on idempotencyKey aborted the loser — resolve it into a replay of the
-    // winner instead of surfacing a raw 500 to the customer.
+    // winner instead of surfacing a raw 500 to the customer. The winner must
+    // still be the SAME order (event, selections, owner) before it is served.
     if ((err as { code?: string })?.code === 'P2002') {
       const found = await prisma.booking.findUnique({
         where: { idempotencyKey: input.idempotencyKey },
-        include: { items: true },
+        include: { items: true, event: { select: { slug: true } } },
       });
-      if (found) return resultFromBooking(found, settings);
+      if (found) {
+        if (found.event.slug !== input.eventSlug) {
+          throw new BookingError(
+            'This booking key was already used for a different event.',
+            'IDEMPOTENCY_KEY_REUSE',
+            409,
+          );
+        }
+        assertSameOrder(found, input);
+        return resultFromBooking(found);
+      }
     }
     throw err;
   }

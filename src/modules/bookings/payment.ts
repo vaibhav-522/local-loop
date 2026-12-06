@@ -112,15 +112,18 @@ export async function confirmSimulatedPayment(input: {
       };
     }
 
-    // Serialize against the admin cancellation/refund leg: the event row is
-    // locked FOR SHARE, so a moderation transaction that flips the event to a
-    // cancelled/unpublished state and refunds cannot interleave with a sale
-    // that is about to read (and act on) the event status.
-    const eventLock = await tx.$queryRawUnsafe<{ id: string }[]>(
-      'SELECT id FROM "Event" WHERE id = $1 FOR SHARE',
+    // Serialize against the admin decision: the event row is locked FOR SHARE,
+    // so the status flip above (or below) cannot interleave between this lock
+    // and the guard read. The status is read IN THE SAME locked statement — a
+    // value read before the lock could be stale if the admin's flip commits
+    // in between, letting a sale land on a cancelled event.
+    const eventLock = await tx.$queryRawUnsafe<{ id: string; status: string }[]>(
+      'SELECT id, status FROM "Event" WHERE id = $1 FOR SHARE',
       bookingNow.event.id,
     );
-    if (eventLock.length === 0) throw new Error('Event not found.');
+    const lockedEvent = eventLock[0];
+    if (!lockedEvent) throw new Error('Event not found.');
+    const eventStatus = lockedEvent.status;
 
     const status = bookingNow.status as BookingStatus;
     const ok = input.outcome === 'SUCCESS';
@@ -131,7 +134,7 @@ export async function confirmSimulatedPayment(input: {
     // (SUCCESS) is refused — FAILED/CANCELLATION outcomes never move money in,
     // so customers must still be able to back out of or fail their own hold on
     // a stopped event.
-    if (ok && bookingNow.event.status !== 'PUBLISHED') {
+    if (ok && eventStatus !== 'PUBLISHED') {
       throw new Error('This event is no longer open for bookings.');
     }
 

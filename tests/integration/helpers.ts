@@ -78,6 +78,7 @@ export async function makeTicketType(
     salesStartAt: Date;
     salesEndAt: Date;
     isActive: boolean;
+    currency: string;
   }> = {},
 ) {
   return prisma.ticketType.create({
@@ -85,6 +86,7 @@ export async function makeTicketType(
       eventId,
       name: unique('General Admission'),
       priceMinor: options.priceMinor ?? 50_000,
+      currency: options.currency ?? 'INR',
       totalInventory: options.totalInventory ?? 10,
       minPerOrder: 1,
       maxPerOrder: options.maxPerOrder ?? 10,

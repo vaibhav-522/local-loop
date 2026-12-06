@@ -12,10 +12,13 @@ export function TicketTypeForm({
   eventId,
   ticketTypeId,
   isActive,
+  timezone,
 }: {
   eventId: string;
   ticketTypeId?: string;
   isActive?: boolean;
+  /** The event's IANA timezone — sales windows are entered in it. */
+  timezone?: string;
 }) {
   const router = useRouter();
   const isToggle = !!ticketTypeId;
@@ -64,12 +67,12 @@ export function TicketTypeForm({
         totalInventory: Number(form.totalInventory),
         minPerOrder: Number(form.minPerOrder),
         maxPerOrder: Number(form.maxPerOrder),
-        salesStartAt: form.salesStartAt
-          ? new Date(form.salesStartAt).toISOString()
-          : new Date().toISOString(),
-        salesEndAt: form.salesEndAt
-          ? new Date(form.salesEndAt).toISOString()
-          : new Date(Date.now() + 30 * 24 * 3600_000).toISOString(),
+        // Raw datetime-local wall-clock values: the server interprets them in
+        // the EVENT's timezone, exactly like the event's own start/end fields.
+        // Pre-converting here to a browser-local instant would disagree with
+        // the event's times whenever the browser zone differs from the venue.
+        salesStartAt: form.salesStartAt,
+        salesEndAt: form.salesEndAt,
         isActive: true,
         currency: 'INR',
       });
@@ -126,6 +129,28 @@ export function TicketTypeForm({
       <div className="space-y-1.5">
         <Label>Max per order</Label>
         <Input type="number" min="1" value={form.maxPerOrder} onChange={(e) => set('maxPerOrder', e.target.value)} />
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor={`salesStartAt-${eventId}`}>Sales start</Label>
+        <Input
+          id={`salesStartAt-${eventId}`}
+          type="datetime-local"
+          value={form.salesStartAt}
+          onChange={(e) => set('salesStartAt', e.target.value)}
+          required
+        />
+        <p className="text-xs text-muted-foreground">Times are in {timezone ?? 'Asia/Kolkata'}.</p>
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor={`salesEndAt-${eventId}`}>Sales end</Label>
+        <Input
+          id={`salesEndAt-${eventId}`}
+          type="datetime-local"
+          value={form.salesEndAt}
+          onChange={(e) => set('salesEndAt', e.target.value)}
+          required
+        />
+        <p className="text-xs text-muted-foreground">Must end before the event starts.</p>
       </div>
       <div className="flex items-end">
         <Button type="submit" size="sm" disabled={busy}>

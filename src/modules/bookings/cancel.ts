@@ -134,12 +134,14 @@ export async function cancelBooking(input: CancelBookingInput): Promise<CancelRe
       }
     }
 
-    // Only tickets still in ISSUED may be voided — a CHECKED_IN ticket is an
-    // attendance fact (the attendee already entered) and is never cancelled.
+    // Every ticket on a cancelled (and refunded) booking becomes invalid —
+    // including one that was already CHECKED_IN, which would otherwise keep
+    // presenting as a valid entry pass on the ticket page. `checkedInAt` /
+    // `checkedInById` are preserved as the attendance audit trail.
     const activeTickets = await tx.ticket.updateMany({
       where: {
         bookingItem: { bookingId: booking.id },
-        status: 'ISSUED',
+        status: { in: ['ISSUED', 'CHECKED_IN'] },
       },
       data: { status: 'CANCELLED' },
     });

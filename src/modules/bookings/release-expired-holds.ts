@@ -66,6 +66,20 @@ export async function releaseExpiredHoldsTx(
     if (!booking.expiresAt) continue;
     if (isHoldActive(booking.status, booking.expiresAt, now)) continue;
 
+    // Lock order matches the payment/cancel/create flows: TicketType rows
+    // (sorted) BEFORE the Booking row. Flipping the booking first would
+    // invert against a payment that already holds these ticket rows and is
+    // waiting on the booking — a classic 40P01 deadlock. (In the createBooking
+    // path these rows are usually already locked by the caller; re-selecting
+    // them in the same transaction is a no-op.)
+    const typeIds = [...new Set(booking.items.map((i) => i.ticketTypeId))].sort();
+    if (typeIds.length > 0) {
+      await tx.$queryRawUnsafe(
+        `SELECT id FROM "TicketType" WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
+        typeIds,
+      );
+    }
+
     // Conditional flip: exactly one caller wins, everyone else sees 0 rows.
     const flipped = await tx.booking.updateMany({
       where: { id: booking.id, status: booking.status },
@@ -146,6 +160,16 @@ export async function releaseHoldsForEvent(eventId: string, reason = 'Event canc
     // whose reserved stock was never returned.
     let flippedNow = false;
     await prisma.$transaction(async (tx) => {
+      // Lock order: TicketType rows (sorted) BEFORE the Booking row — same
+      // order payment/cancel/create use — so this sweep can never deadlock
+      // against a payment or cancellation on the same booking.
+      const typeIds = [...new Set(booking.items.map((i) => i.ticketTypeId))].sort();
+      if (typeIds.length > 0) {
+        await tx.$queryRawUnsafe(
+          `SELECT id FROM "TicketType" WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
+          typeIds,
+        );
+      }
       const flipped = await tx.booking.updateMany({
         where: { id: booking.id, status: booking.status },
         data: { status: 'EXPIRED' },

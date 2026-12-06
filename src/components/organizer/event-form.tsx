@@ -42,6 +42,23 @@ function toLocalInput(date: Date | string | null | undefined): string {
   return new Date(d.getTime() - off * 60_000).toISOString().slice(0, 16);
 }
 
+/** Common IANA zones offered in the form; the stored value is always included. */
+const COMMON_TIMEZONES = [
+  'Asia/Kolkata',
+  'Asia/Dubai',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'Europe/London',
+  'Europe/Berlin',
+  'America/New_York',
+  'America/Chicago',
+  'America/Los_Angeles',
+  'America/Sao_Paulo',
+  'Australia/Sydney',
+  'Pacific/Auckland',
+  'UTC',
+];
+
 export function EventForm({
   categories,
   initial,
@@ -186,8 +203,22 @@ export function EventForm({
           <Field label="Postal code">
             <Input value={form.postalCode} onChange={(e) => set('postalCode', e.target.value)} />
           </Field>
-          <Field label="Timezone">
-            <Input value={form.timezone} onChange={(e) => set('timezone', e.target.value)} />
+          <Field
+            label="Timezone"
+            hint="Start/end are entered as wall-clock time in this timezone."
+          >
+            <select
+              className="h-10 w-full rounded-md border border-input bg-card px-3 text-sm"
+              value={form.timezone}
+              onChange={(e) => set('timezone', e.target.value)}
+              required
+            >
+              {[...new Set([...COMMON_TIMEZONES, form.timezone])]
+                .filter(Boolean)
+                .map((tz) => (
+                  <option key={tz} value={tz}>{tz}</option>
+                ))}
+            </select>
           </Field>
         </CardContent>
       </Card>
@@ -225,11 +256,13 @@ export function EventForm({
 function Field({
   label,
   required,
+  hint,
   className = '',
   children,
 }: {
   label: string;
   required?: boolean;
+  hint?: string;
   className?: string;
   children: React.ReactNode;
 }) {
@@ -237,6 +270,7 @@ function Field({
     <div className={`space-y-1.5 ${className}`}>
       <Label>{label}{required ? <span aria-hidden className="ml-0.5 text-destructive">*</span> : null}</Label>
       {children}
+      {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }

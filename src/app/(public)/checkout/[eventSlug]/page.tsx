@@ -41,6 +41,7 @@ export default async function CheckoutPage({
       name: t.name,
       description: t.description,
       priceMinor: t.priceMinor,
+      currency: t.currency,
       available: Math.max(0, t.totalInventory - t.soldCount - t.reservedCount),
       minPerOrder: t.minPerOrder,
       maxPerOrder: t.maxPerOrder,
@@ -70,7 +71,6 @@ export default async function CheckoutPage({
           city: event.city,
           startAt: event.startAt.toISOString(),
           timezone: event.timezone,
-          currency: event.ticketTypes[0]?.currency ?? 'INR',
         }}
         tickets={tickets}
         defaultName={profile?.name}

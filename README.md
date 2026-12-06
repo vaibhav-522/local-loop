@@ -292,26 +292,26 @@ Ticket availability shown to buyers subtracts `soldCount + reservedCount` plus t
 
 ## 18. Admin workflow
 
-- **Moderation** — approve/reject/unpublish submitted events (approve may also re-publish an event that was previously unpublished; rejection requires a reason). Cancelling an event refunds confirmed bookings and releases outstanding holds; failed refunds are collected and can be retried via `retryEventRefundsAction`.
+- **Moderation** — approve/reject/unpublish submitted events (approve may also re-publish an event that was previously unpublished; rejection requires a reason). The status flip always happens **first**, then refunds, then hold release: an in-flight payment serializes against the flip via the event row lock, so a confirmation either lands before the decision (and is refunded) or is refused afterwards. Rejecting is refused outright while confirmed bookings exist — a previously-live event's attendees are only refunded by an explicit Cancel. Cancelling an event refunds confirmed bookings and releases outstanding holds; failed refunds are collected and can be retried via `retryEventRefundsAction`. Unpublishing releases outstanding holds too (they can never convert while the event is stopped).
 - **Users** — change role or active status; a reason is mandatory and every change is audited.
 - **Categories** — create/edit categories and activation state.
 - **Settings** — edit branding and fee/tax/cutoff settings (numeric fields are stored as JSON numbers).
 - **Analytics** — user/event/booking counts and simulated revenue.
 - **Audit log** — all moderation, user, category and setting changes.
-- **CSV export** — `/admin/export?from=…&to=…` downloads bookings with RFC-4180-style escaping.
+- **CSV export** — `/admin/export?from=…&to=…` downloads bookings with RFC-4180-style escaping; leading `=`, `+`, `-`, `@`, tab and CR are neutralized before quoting so spreadsheet formula injection is blocked, and invalid date ranges return a clean 400.
 
 ---
 
 ## 19. Testing
 
 ```bash
-npm run test:unit        # Vitest — unit tests (money, pricing, state machine, inventory, permissions, schemas, rate limit)
-npm run test:integration # Vitest — DB-backed tests (booking, cancel, hold, payment, organizer authorization)
+npm run test:unit        # Vitest — unit tests (money, pricing, state machine, inventory, permissions, schemas, dates/timezones, rate limit)
+npm run test:integration # Vitest — DB-backed tests (booking, cancel, hold, payment, replay/currency, organizer authorization, moderation)
 npm run dev               # not required: Playwright reuses it, or starts it itself
 npm run test:e2e          # Playwright — 35 A–K specs × 2 projects (desktop + Pixel 7 mobile)
 ```
 
-The **unit** Vitest suite runs offline (no DB required). The **integration** Vitest suite (`tests/integration/**`) runs against the local PostgreSQL database and covers the security-critical and concurrency paths added with the fixes: booking/cancel ownership, hold expiry sweep, hold release for cancelled events, organizer create/edit/list permissions, and payment idempotency + race behaviour plus the event-status payment guard and hold-back-out outcomes. Both suites together pass (69 tests total).
+The **unit** Vitest suite runs offline (no DB required) and includes the date/timezone helpers (event-tz wall-clock → UTC conversion, DST boundaries, IANA zone validation). The **integration** Vitest suite (`tests/integration/**`) runs against the local PostgreSQL database and covers the security-critical and concurrency paths added with the fixes: booking/cancel ownership, hold expiry sweep, hold release for cancelled events, organizer create/edit/list permissions, payment idempotency + race behaviour plus the event-status payment guard and hold-back-out outcomes, idempotent replay scoping (same event/selections/owner only, live holds only, stored totals) with mixed-currency carts rejected, and moderation ordering guards (flip-then-refund, unpublish hold release, reject refusal with confirmed bookings). Both suites together pass (86 tests total).
 
 The Playwright suite (`tests/e2e/`) runs against the seeded `localloop` PostgreSQL database and covers all eleven flows A–K: homepage/discovery, event detail, registration, login, password reset, successful checkout with fee breakdown, failed/cancelled payments, owner-only QR tickets, exactly-once organizer check-in, and admin/role guards. Both `chromium` and `mobile-chromium` projects pass (70 tests total).
 
@@ -338,9 +338,17 @@ Rate limiting is enabled in production only: the e2e suite signs in through the 
 - Sign-up payload cannot set `role`/`isActive` (`input: false` on better-auth additional fields); guards re-read role **and** `isActive` from the database on every session resolution.
 - Checkout ownership: cancel/confirm enforce booking ownership (owner or ADMIN) plus reference binding; cancellation of a confirmed booking returns inventory and refunds.
 - Organizers create/edit via `requireRole(user, 'ORGANIZER')`; real ownership remains `requireOwner(user, <ownerId>)`. Organizers can no longer edit a live event (it returns to admin review).
-- Admin moderation actions are state-rule-bounded (approve may come from `SUBMITTED`, `REJECTED` or `UNPUBLISHED`; unpublish/reject/cancel release outstanding holds); admin event cancellation refunds confirmed bookings and releases outstanding holds (`releaseHoldsForEvent`, now transactional per hold).
+- Admin moderation actions are state-rule-bounded (approve may come from `SUBMITTED`, `REJECTED` or `UNPUBLISHED`; unpublish/reject/cancel release outstanding holds); the decision flip always commits **before** refunds, admin event cancellation refunds confirmed bookings and releases outstanding holds (`releaseHoldsForEvent`, transactional per hold), and `REJECT` refuses to bulk-refund an event that has confirmed bookings.
 - Payment confirmation refuses successful sales (`SUCCESS`) whose event is not `PUBLISHED`; cancelled/unpublished events can no longer take money, while failure/cancellation outcomes still settle the hold so customers can back out.
 - Admin platform settings writes are allowlisted; poster/gallery/category image URLs are validated to `/images/…` or absolute `https://` URLs.
+
+**Review round 3 hardening:**
+
+- **Lock ordering is uniform everywhere** — payment, cancellation, checkout and *both* hold sweeps acquire `TicketType` rows (sorted) before the `Booking` row, eliminating the deadlock between a sweep and a payment on the same booking; the payment event-status guard reads `status` in the same `FOR SHARE` statement that takes the lock, so it can never act on a stale value.
+- **Idempotent replay is scoped to one order** — same event, same selections, same owning user, and only while the hold is live; dead bookings (expired/cancelled/failed) return a clean 410, confirmed ones a distinct 409, and replays serve the **stored** fee/tax/total columns rather than re-pricing. Mixed-currency carts are rejected (`MIXED_CURRENCY`) and checkout prices each ticket type in its own currency.
+- **Moderation cannot race a sale or wipe an event** — flip-first ordering, conditional status writes, `REJECT` refused while confirmed bookings exist, `UNPUBLISH` releases holds, and an organizer's stale save can no longer overwrite an admin's decision (`PUBLISHED`-conditional status write only).
+- **Timezone handling** — event `timezone` must be a valid IANA zone (schema-checked), wall-clock → UTC conversion resolves the offset that applies to the *result* (DST-safe, two-pass), ticket sales windows are entered in the event's timezone like the event's own times, and future-start checks compare true instants.
+- **Smaller guards** — CSV formula injection neutralized before quoting; login `next` param rejects backslashes and query/fragment payloads; a cancelled booking voids even `CHECKED_IN` tickets (attendance timestamps preserved), check-in refuses non-confirmed bookings, and the ticket page shows refunded tickets as invalid.
 
 **Troubleshooting:**
 

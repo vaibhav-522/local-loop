@@ -53,10 +53,21 @@ export async function createEventAction(input: Record<string, unknown>): Promise
     return { ok: false, error: parsed.error.issues[0]?.message ?? 'Invalid event details.' };
   }
   const d = parsed.data;
+  const tz = d.timezone || 'Asia/Kolkata';
+  // The form value is wall-clock time in the EVENT's timezone — parse it as
+  // such (never in the server's local zone) before comparing against now.
+  const startUtc = zonedDateTimeToUtc(d.startAt, tz);
+  const endUtc = zonedDateTimeToUtc(d.endAt, tz);
+  if (Number.isNaN(startUtc.getTime()) || Number.isNaN(endUtc.getTime())) {
+    return { ok: false, error: 'Invalid start or end date.' };
+  }
   // New events must start in the future; edits of live events may correct a
   // past timestamp (e.g. a typo in the date that already passed).
-  if (new Date(d.startAt).getTime() <= Date.now()) {
+  if (startUtc.getTime() <= Date.now()) {
     return { ok: false, error: 'Start time must be in the future.' };
+  }
+  if (endUtc.getTime() <= startUtc.getTime()) {
+    return { ok: false, error: 'End time must be after start time.' };
   }
   let slug = d.slug?.trim() || slugify(d.title);
   if (!slug) return { ok: false, error: 'Could not derive a valid slug.' };
@@ -81,9 +92,9 @@ export async function createEventAction(input: Record<string, unknown>): Promise
         postalCode: d.postalCode ?? null,
         latitude: d.latitude ?? null,
         longitude: d.longitude ?? null,
-        timezone: d.timezone || 'Asia/Kolkata',
-        startAt: zonedDateTimeToUtc(d.startAt, d.timezone || 'Asia/Kolkata'),
-        endAt: zonedDateTimeToUtc(d.endAt, d.timezone || 'Asia/Kolkata'),
+        timezone: tz,
+        startAt: startUtc,
+        endAt: endUtc,
         ageRestriction: d.ageRestriction ?? null,
         accessibilityInfo: d.accessibilityInfo ?? null,
         cancellationPolicy: d.cancellationPolicy,
@@ -122,10 +133,27 @@ export async function updateEventAction(
     return { ok: false, error: parsed.error.issues[0]?.message ?? 'Invalid event details.' };
   }
   const d = parsed.data;
+  const tz = d.timezone || 'Asia/Kolkata';
+  const startUtc = zonedDateTimeToUtc(d.startAt, tz);
+  const endUtc = zonedDateTimeToUtc(d.endAt, tz);
+  if (Number.isNaN(startUtc.getTime()) || Number.isNaN(endUtc.getTime())) {
+    return { ok: false, error: 'Invalid start or end date.' };
+  }
+  if (endUtc.getTime() <= startUtc.getTime()) {
+    return { ok: false, error: 'End time must be after start time.' };
+  }
+  // Only a live (PUBLISHED) edit may keep a past start time — anything else is
+  // headed for (re-)submission, and an event that already started must not be
+  // put back into review.
+  const isLiveEdit = owner.event.status === 'PUBLISHED';
+  if (!isLiveEdit && startUtc.getTime() <= Date.now()) {
+    return { ok: false, error: 'Start time must be in the future.' };
+  }
   try {
-    // The content update and the live→review status flip are ONE transaction:
-    // an edited PUBLISHED event can never be observed half-written.
-    const isLiveEdit = owner.event.status === 'PUBLISHED';
+    // The content update is ONE transaction; the live→review status flip is a
+    // SEPARATE conditional write: an edit must never carry a stale status back
+    // over an admin decision (approve/cancel) that landed after the page load.
+    let liveFlipApplied = false;
     await prisma.$transaction(async (tx) => {
       await tx.event.update({
         where: { id: eventId },
@@ -141,20 +169,25 @@ export async function updateEventAction(
           postalCode: d.postalCode ?? null,
           latitude: d.latitude ?? null,
           longitude: d.longitude ?? null,
-          timezone: d.timezone || 'Asia/Kolkata',
-          startAt: zonedDateTimeToUtc(d.startAt, d.timezone || 'Asia/Kolkata'),
-          endAt: zonedDateTimeToUtc(d.endAt, d.timezone || 'Asia/Kolkata'),
+          timezone: tz,
+          startAt: startUtc,
+          endAt: endUtc,
           ageRestriction: d.ageRestriction ?? null,
           accessibilityInfo: d.accessibilityInfo ?? null,
           cancellationPolicy: d.cancellationPolicy,
-          status: isLiveEdit ? 'SUBMITTED' : owner.event.status,
-          publishedAt: isLiveEdit ? null : owner.event.publishedAt,
         },
       });
+      if (isLiveEdit) {
+        const flipped = await tx.event.updateMany({
+          where: { id: eventId, status: 'PUBLISHED' },
+          data: { status: 'SUBMITTED', publishedAt: null },
+        });
+        liveFlipApplied = flipped.count > 0;
+      }
     });
 
     let message: string | undefined;
-    if (isLiveEdit) {
+    if (isLiveEdit && liveFlipApplied) {
       await prisma.auditLog.create({
         data: {
           actorId: owner.user.id,
@@ -166,10 +199,15 @@ export async function updateEventAction(
       });
       // The event is no longer sellable while it waits for re-review — any
       // outstanding checkout holds are dead and must be returned to stock.
-      await releaseHoldsForEvent(eventId);
+      await releaseHoldsForEvent(eventId, 'Live event edited');
       message = 'Saved. Because this event is live, your changes were sent back to admin review.';
       revalidatePath('/admin');
       revalidatePath(`/events/${owner.event.slug}`);
+    } else if (isLiveEdit) {
+      // The event changed state (e.g. an admin cancelled it) while the form
+      // was open: the content was saved, but the status was left alone.
+      message =
+        'Saved. The event changed status while you were editing, so it was not returned to review — refresh to see its current state.';
     }
 
     revalidatePath(`/organizer/events/${eventId}`);
@@ -237,7 +275,19 @@ export async function createTicketTypeAction(
       return { ok: false, error: 'Minimum per order cannot exceed total inventory.' };
     }
     const eventForWindow = await prisma.event.findUnique({ where: { id: eventId } });
-    if (eventForWindow && new Date(d.salesEndAt).getTime() > eventForWindow.startAt.getTime()) {
+    // Sales windows are wall-clock values in the EVENT's timezone (same rule
+    // as the event's own start/end) — convert both sides to instants first so
+    // the comparisons can't mix server-local and true-UTC dates.
+    const tz = eventForWindow?.timezone || 'Asia/Kolkata';
+    const salesStartUtc = zonedDateTimeToUtc(d.salesStartAt, tz);
+    const salesEndUtc = zonedDateTimeToUtc(d.salesEndAt, tz);
+    if (Number.isNaN(salesStartUtc.getTime()) || Number.isNaN(salesEndUtc.getTime())) {
+      return { ok: false, error: 'Invalid sales window dates.' };
+    }
+    if (salesEndUtc.getTime() <= salesStartUtc.getTime()) {
+      return { ok: false, error: 'Sales end must be after sales start.' };
+    }
+    if (eventForWindow && salesEndUtc.getTime() > eventForWindow.startAt.getTime()) {
       return { ok: false, error: 'Sales must end before the event starts.' };
     }
     const tt = await prisma.ticketType.create({
@@ -250,8 +300,8 @@ export async function createTicketTypeAction(
         totalInventory: d.totalInventory,
         minPerOrder: d.minPerOrder ?? 1,
         maxPerOrder: d.maxPerOrder ?? 10,
-        salesStartAt: zonedDateTimeToUtc(d.salesStartAt, eventForWindow?.timezone || 'Asia/Kolkata'),
-        salesEndAt: zonedDateTimeToUtc(d.salesEndAt, eventForWindow?.timezone || 'Asia/Kolkata'),
+        salesStartAt: salesStartUtc,
+        salesEndAt: salesEndUtc,
         isActive: d.isActive ?? true,
       },
     });

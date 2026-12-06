@@ -45,7 +45,10 @@ export async function signIn(page: Page, email: string, password = DEMO_PASSWORD
   await page.locator('#password').fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
   try {
-    await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 20_000 });
+    // 45s: the dev server (Turbopack, cold pages, Windows/OneDrive IO) can
+    // stall a sign-in past 20s under load; the predicate — and the failure
+    // below — are unchanged, only the wait window is generous.
+    await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 45_000 });
   } catch {
     const alerts = await page.getByRole('alert').allInnerTexts().catch(() => []);
     throw new Error(

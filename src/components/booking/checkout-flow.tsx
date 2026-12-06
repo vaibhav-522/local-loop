@@ -26,6 +26,8 @@ export interface CheckoutTicketType {
   name: string;
   description: string | null;
   priceMinor: number;
+  /** The ticket type's own currency — orders mixing currencies are rejected. */
+  currency: string;
   available: number;
   minPerOrder: number;
   maxPerOrder: number;
@@ -38,7 +40,6 @@ export interface CheckoutEvent {
   city: string;
   startAt: string;
   timezone: string;
-  currency: string;
 }
 
 type Step = 'details' | 'payment';
@@ -191,7 +192,7 @@ export function CheckoutFlow({
                             {t.priceMinor === 0 ? (
                               'Free'
                             ) : (
-                              <CurrencyDisplay amountMinor={t.priceMinor} currency={event.currency} />
+                              <CurrencyDisplay amountMinor={t.priceMinor} currency={t.currency} />
                             )}{' '}
                             · {t.available} available
                           </p>

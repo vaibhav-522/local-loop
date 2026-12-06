@@ -16,12 +16,13 @@ function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   // Only allow same-app relative paths — never absolute URLs or protocol-relative
-  // origins that could smuggle a callback onto another host.
+  // origins that could smuggle a callback onto another host. Browsers treat
+  // "\" as "/" in URLs, so a `/\evil.com` style value is rejected too.
   const next = (() => {
     const v = searchParams.get('next');
     if (!v) return '/';
     if (!v.startsWith('/') || v.startsWith('//') || v.includes('://')) return '/';
-    if (v.includes('?') || v.includes('#')) return '/';
+    if (v.includes('\\') || v.includes('?') || v.includes('#')) return '/';
     return v;
   })();
   const [serverError, setServerError] = useState<string | null>(null);

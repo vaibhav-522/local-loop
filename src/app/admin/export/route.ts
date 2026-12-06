@@ -46,11 +46,17 @@ export async function GET(request: Request) {
     },
   });
 
-  /** Neutralize spreadsheet formula injection (=, +, - or @ leading cells). */
+  /**
+   * Neutralize spreadsheet formula injection (=, +, -, @, tab, CR leading
+   * cells). The prefix is applied to the RAW value BEFORE quoting: quoting
+   * first would make `=HYPERLINK("http://x","y")` start with `"` and slip
+   * past a check run against the quoted form, while spreadsheets still
+   * evaluate quoted cells as formulas.
+   */
   function escapeCsv(v: unknown): string {
-    const s = String(v ?? '');
-    const escaped = /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    return /^[=+\-@]/.test(escaped) ? `'${escaped}` : escaped;
+    let s = String(v ?? '');
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   }
 
   const header = ['reference', 'event', 'customer', 'email', 'status', 'currency', 'total', 'created_at'];

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { minorSchema, slugSchema } from './common';
+import { isValidTimeZone } from '@/lib/dates';
 
 /** Event + ticket type validation used by organizer forms and server actions. */
 
@@ -62,7 +63,15 @@ export const eventFormSchema = z
     postalCode: optionalTrimmed(12),
     latitude: z.coerce.number().min(-90).max(90).optional(),
     longitude: z.coerce.number().min(-180).max(180).optional(),
-    timezone: z.string().min(1).default('Asia/Kolkata'),
+    // Free text would let a bogus value crash Intl (RangeError) deep inside
+    // date conversion — validate it as an IANA zone up front.
+    timezone: z
+      .string()
+      .min(1)
+      .refine(isValidTimeZone, {
+        message: 'Enter a valid IANA timezone (e.g. Asia/Kolkata).',
+      })
+      .default('Asia/Kolkata'),
     startAt: z.string().min(1, 'Start date is required.'),
     endAt: z.string().min(1, 'End date is required.'),
     ageRestriction: optionalTrimmed(60),
