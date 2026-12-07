@@ -26,7 +26,7 @@ export async function generateMetadata({
   return {
     title: event ? event.title : 'Event not found',
     description: event
-      ? 'LocalLoop event details — tickets, date, venue and booking.'
+      ? 'Ticket Booking event details — tickets, date, venue and booking.'
       : undefined,
   };
 }

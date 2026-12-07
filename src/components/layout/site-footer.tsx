@@ -45,7 +45,7 @@ export function SiteFooter() {
         <div className="grid grid-cols-2 gap-8 md:grid-cols-5">
           <div className="col-span-2 md:col-span-1">
             {/* eslint-disable-next-line @next/next/no-img-element -- local SVG logo */}
-            <img src="/images/logo.svg" alt="LocalLoop" className="h-8 w-auto" />
+            <img src="/images/logo.svg" alt="Ticket Booking" className="h-8 w-auto" />
             <p className="mt-3 text-sm text-muted-foreground">
               Discover local events and book tickets — a prototype platform. Payments are
               simulated.
@@ -70,7 +70,7 @@ export function SiteFooter() {
           ))}
         </div>
         <div className="mt-10 flex flex-col gap-2 border-t pt-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-          <p>© {new Date().getFullYear()} LocalLoop (temporary brand). All rights reserved.</p>
+          <p>© {new Date().getFullYear()} Ticket Booking. All rights reserved.</p>
           <p>
             Prototype notice: no real payments are processed and no real money is charged.
           </p>

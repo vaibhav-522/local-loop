@@ -60,7 +60,7 @@ export default function RegisterPage() {
       <CardHeader>
         <CardTitle>Create an account</CardTitle>
         <CardDescription>
-          Join LocalLoop to discover local events and book tickets in seconds.
+          Join Ticket Booking to discover local events and book tickets in seconds.
         </CardDescription>
       </CardHeader>
       <CardContent>

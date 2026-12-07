@@ -9,7 +9,7 @@ import { CategoryNavigation } from '@/components/events/category-navigation';
 import { Button } from '@/components/ui/button';
 
 export const metadata: Metadata = {
-  title: 'Discover local events with LocalLoop',
+  title: 'Discover local events',
   description:
     'Find live music, comedy, food fests and workshops near you, book in seconds, and carry your tickets as scannable QR codes.',
 };
@@ -67,7 +67,7 @@ export default async function HomePage() {
               Live in Pune &amp; Mumbai — payments are simulated
             </span>
             <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
-              Discover local events with LocalLoop
+              Discover local events with Ticket Booking
             </h1>
             <p className="mt-4 text-lg text-muted-foreground">
               Find live music, comedy, food fests and workshops near you, book in seconds, and
@@ -177,7 +177,7 @@ export default async function HomePage() {
       <section className="border-t bg-muted/40">
         <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6">
           <h2 className="text-center text-xl font-semibold tracking-tight sm:text-2xl">
-            How LocalLoop works
+            How Ticket Booking works
           </h2>
           <div className="mt-8 grid gap-6 sm:grid-cols-3">
             {HOW_IT_WORKS.map((step, i) => (

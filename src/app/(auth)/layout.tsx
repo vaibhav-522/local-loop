@@ -10,7 +10,7 @@ export default function AuthLayout({
     <div className="flex min-h-screen flex-col">
       <header className="border-b bg-card">
         <div className="mx-auto flex h-16 max-w-7xl items-center px-4 sm:px-6">
-          <Link href="/" className="flex items-center gap-2" aria-label="LocalLoop home">
+          <Link href="/" className="flex items-center gap-2" aria-label="Ticket Booking home">
             {/* eslint-disable-next-line @next/next/no-img-element -- local SVG logo */}
             <img src="/images/logo.svg" alt="" className="h-9 w-auto" />
           </Link>

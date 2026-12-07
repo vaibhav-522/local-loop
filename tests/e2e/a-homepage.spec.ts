@@ -12,9 +12,9 @@ test.afterAll(async () => {
 
 test('A: homepage shows hero, featured events and discovery links', async ({ page }) => {
   await page.goto('/');
-  await expect(page).toHaveTitle(/LocalLoop/);
+  await expect(page).toHaveTitle(/Ticket Booking/);
   await expect(page.getByRole('heading', { level: 1 })).toContainText(
-    'Discover local events with LocalLoop',
+    'Discover local events with Ticket Booking',
   );
   // Featured events render as links into the detail page.
   await expect(page.locator('a[href^="/events/"]').first()).toBeVisible();

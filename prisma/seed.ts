@@ -705,7 +705,7 @@ const BOOKINGS: BookingSeed[] = [
 // ------------------------------ settings ------------------------------
 
 const SETTINGS: Record<string, unknown> = {
-  brandName: 'LocalLoop',
+  brandName: 'Ticket Booking',
   supportEmail: 'support@localloop.test',
   defaultCurrency: 'INR',
   bookingFeePerTicketMinor: DEFAULT_FEE_CONFIG.bookingFeePerTicketMinor,

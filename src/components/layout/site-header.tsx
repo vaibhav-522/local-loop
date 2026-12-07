@@ -20,7 +20,7 @@ export async function SiteHeader() {
         <Link
           href="/"
           className="flex shrink-0 items-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          aria-label="LocalLoop home"
+          aria-label="Ticket Booking home"
         >
           {/* eslint-disable-next-line @next/next/no-img-element -- local SVG logo */}
           <img src="/images/logo.svg" alt="" className="h-9 w-auto" />

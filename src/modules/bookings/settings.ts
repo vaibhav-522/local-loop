@@ -12,7 +12,7 @@ export interface BookingSettings extends FeeConfig {
 
 const DEFAULTS: BookingSettings = {
   ...DEFAULT_FEE_CONFIG,
-  brandName: 'LocalLoop',
+  brandName: 'Ticket Booking',
   supportEmail: 'support@localloop.test',
   defaultCurrency: 'INR',
   cancellationCutoffHours: 24,

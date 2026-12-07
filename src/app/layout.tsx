@@ -4,8 +4,8 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: {
-    default: 'LocalLoop — Discover local events',
-    template: '%s · LocalLoop',
+    default: 'Ticket Booking — Discover local events',
+    template: '%s · Ticket Booking',
   },
   description:
     'Discover local events, book tickets, and get your digital tickets — a full-stack event discovery and booking prototype.',

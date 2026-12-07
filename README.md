@@ -1,8 +1,8 @@
-# LocalLoop
+# Ticket Booking
 
 A full-stack **local event discovery and ticket-booking** prototype with simulated payments and three roles (CUSTOMER / ORGANIZER / ADMIN).
 
-> **Prototype notice:** Payments are **simulated**. No real card data is collected, no real money is charged, and no emails are actually sent. Branding is temporary ("LocalLoop") and all branding/fees/policies live in `PlatformSetting` so they can be swapped without code changes.
+> **Prototype notice:** Payments are **simulated**. No real card data is collected, no real money is charged, and no emails are actually sent. Branding ("Ticket Booking") and all fees/policies live in `PlatformSetting` so they can be swapped without code changes.
 
 ---
 

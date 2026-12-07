@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma';
 
 export const metadata: Metadata = {
   title: 'Categories',
-  description: 'Browse LocalLoop events by category.',
+  description: 'Browse Ticket Booking events by category.',
 };
 
 export default async function CategoriesPage() {
