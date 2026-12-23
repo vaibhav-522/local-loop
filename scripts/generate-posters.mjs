@@ -128,16 +128,37 @@ function poster(slug, title, category, paletteKey, meta) {
 function placeholder(title, paletteKey) {
   const [c1, c2, c3] = P[paletteKey] ?? P.network;
   const glyph = GLYPHS[paletteKey] ?? GLYPHS.network;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" role="img" aria-label="${esc(title)}">
+  // Same 1200×630 canvas as the event posters so every surface (poster
+  // fallback, category circles, nav chips) renders with one aspect ratio.
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" role="img" aria-label="${esc(title)}">
   <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
     <stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c3}"/>
   </linearGradient></defs>
-  <rect width="800" height="500" fill="url(#bg)"/>
-  <circle cx="650" cy="90" r="160" fill="${c2}" opacity="0.5"/>
-  <g transform="translate(320,150) scale(1.6)" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" opacity="0.95">
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <circle cx="1010" cy="110" r="175" fill="${c2}" opacity="0.5"/>
+  <g transform="translate(520,195) scale(1.6)" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" opacity="0.95">
     <path d="${glyph}"/>
   </g>
-  <text x="400" y="430" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="34" font-weight="700" fill="#ffffff">${esc(title)}</text>
+  <text x="600" y="455" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="40" font-weight="700" fill="#ffffff">${esc(title)}</text>
+</svg>
+`;
+}
+
+/** Brand fallback used when an event has no poster (organizer default). */
+function defaultPlaceholder() {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" role="img" aria-label="Event">
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#0f172a"/><stop offset="1" stop-color="#1d4ed8"/>
+  </linearGradient></defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <circle cx="220" cy="530" r="210" fill="#38bdf8" opacity="0.35"/>
+  <circle cx="1020" cy="120" r="170" fill="#6366f1" opacity="0.45"/>
+  <g transform="translate(520,195) scale(1.6)" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" opacity="0.95">
+    <path d="M20 45h60a10 10 0 0 1 0 20H20a10 10 0 0 1 0-20z"/>
+    <path d="M35 45v20M55 45v20M75 45v20"/>
+    <path d="M30 25l6 12 13 2-9 9 2 13-12-6-12 6 2-13-9-9 13-2z"/>
+  </g>
+  <text x="600" y="455" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="40" font-weight="700" fill="#ffffff">LocalLoop</text>
 </svg>
 `;
 }
@@ -157,4 +178,6 @@ for (const [name, key] of categories) {
   writeFileSync(join(placeholdersDir, `${slug}.svg`), placeholder(name, key));
   n++;
 }
+writeFileSync(join(placeholdersDir, 'default.svg'), defaultPlaceholder());
+n++;
 console.log(`Generated ${n} SVG assets.`);

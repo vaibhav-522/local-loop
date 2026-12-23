@@ -46,7 +46,7 @@ export default async function MyBookingsPage() {
                 src={b.event.posterUrl}
                 alt={`${b.event.title} poster`}
                 slug={b.event.slug}
-                className="h-28 w-full shrink-0 rounded-md object-cover sm:w-40"
+                className="w-full shrink-0 rounded-md sm:w-40"
               />
               <div className="min-w-0 flex-1 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">

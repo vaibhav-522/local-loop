@@ -10,7 +10,7 @@ export function LoadingSkeleton({ count = 8 }: { count?: number }) {
     >
       {Array.from({ length: count }, (_, i) => (
         <div key={i} className="space-y-3">
-          <Skeleton className="aspect-[16/10] w-full rounded-lg" />
+          <Skeleton className="aspect-[40/21] w-full rounded-lg" />
           <Skeleton className="h-4 w-3/4" />
           <Skeleton className="h-4 w-1/2" />
           <Skeleton className="h-4 w-1/3" />

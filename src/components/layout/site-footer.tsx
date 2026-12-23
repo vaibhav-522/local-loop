@@ -15,7 +15,7 @@ const COLUMNS: { title: string; links: { href: string; label: string }[] }[] = [
     title: 'For organizers',
     links: [
       { href: '/register', label: 'Become an organizer' },
-      { href: '/organizer', label: 'Organizer dashboard' },
+      { href: '/organizer/login', label: 'Organizer dashboard' },
       { href: '/about', label: 'How it works' },
     ],
   },

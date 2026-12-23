@@ -199,7 +199,7 @@ Password-reset emails are **simulated**: in development the reset link is printe
 | `npm run lint` | ESLint (flat config, Next.js rules) |
 | `npm run test:unit` / `npm run test:integration` | Vitest — unit only / integration only |
 | `npm test` / `npm run test:watch` | Vitest run / watch (unit + integration) |
-| `npm run test:e2e` | Playwright (requires dev server running) |
+| `npm run test:e2e` | Playwright (starts or reuses a dev server automatically) |
 | `npm run db:generate` / `db:migrate` / `db:deploy` / `db:seed` / `db:reset` / `db:studio` | Prisma helpers |
 | `npm run release:holds` | Release expired PENDING/AWAITING_PAYMENT inventory holds (`src/scripts/release-holds.ts`) — schedule for cron (e.g. every minute) in deployments |
 
@@ -209,7 +209,7 @@ Password-reset emails are **simulated**: in development the reset link is printe
 
 **Public** — `/`, `/events`, `/events/[slug]`, `/categories`, `/categories/[slug]`, `/cities`, `/cities/[slug]`, `/search`, `/checkout/[eventSlug]`, `/checkout/success`, `/checkout/failed`.
 
-**Auth** — `/login`, `/register`, `/forgot-password`, `/reset-password`.
+**Auth (three role entrances)** — `/login` (customer/general — routes each role to its own dashboard), `/organizer/login` (organizer + admin), `/admin/login` (admin only), `/register`, `/forgot-password`, `/reset-password`. All three entrances share one credential store; the dashboard layout re-checks the role server-side on every request.
 
 **Customer** (signed in) — `/profile`, `/my-bookings`, `/my-bookings/[reference]`, `/tickets/[ticketCode]`.
 
@@ -222,6 +222,7 @@ Password-reset emails are **simulated**: in development the reset link is printe
 ## 12. Roles & authorization
 
 - Sessions are signed HTTP-only cookies from better-auth; roles are stored on the user and surfaced to the session.
+- **Sign-in entrances:** `/login` for customers (it accepts any role and routes by it — customers to the public app, organizers to `/organizer`, admins to `/admin`), `/organizer/login` for organizers (and admins), and `/admin/login` for admins only. A sign-in that does not match the entrance's roles is rejected with an inline error and the freshly opened session is rolled back; the entrance check is UX, not authorization — the guards below remain the enforcement.
 - `src/lib/permissions.ts` exposes `requireUser`, `requireRole`, `requireOwner` — every protected **mutation** calls them. `ADMIN` satisfies any role; `requireOwner` additionally checks resource ownership.
 - **Page-level guards** (`src/lib/page-guards.ts`) are called at the top of every protected page before any data query. This is essential because Next.js renders layouts and pages **concurrently** — a redirect in a layout alone does not stop the page's data from being streamed. Dashboard data therefore never reaches unauthorized clients.
 
@@ -308,12 +309,12 @@ Ticket availability shown to buyers subtracts `soldCount + reservedCount` plus t
 npm run test:unit        # Vitest — unit tests (money, pricing, state machine, inventory, permissions, schemas, dates/timezones, rate limit)
 npm run test:integration # Vitest — DB-backed tests (booking, cancel, hold, payment, replay/currency, organizer authorization, moderation)
 npm run dev               # not required: Playwright reuses it, or starts it itself
-npm run test:e2e          # Playwright — 35 A–K specs × 2 projects (desktop + Pixel 7 mobile)
+npm run test:e2e          # Playwright — 39 A–L specs × 2 projects (desktop + Pixel 7 mobile)
 ```
 
 The **unit** Vitest suite runs offline (no DB required) and includes the date/timezone helpers (event-tz wall-clock → UTC conversion, DST boundaries, IANA zone validation). The **integration** Vitest suite (`tests/integration/**`) runs against the local PostgreSQL database and covers the security-critical and concurrency paths added with the fixes: booking/cancel ownership, hold expiry sweep, hold release for cancelled events, organizer create/edit/list permissions, payment idempotency + race behaviour plus the event-status payment guard and hold-back-out outcomes, idempotent replay scoping (same event/selections/owner only, live holds only, stored totals) with mixed-currency carts rejected, and moderation ordering guards (flip-then-refund, unpublish hold release, reject refusal with confirmed bookings). Both suites together pass (86 tests total).
 
-The Playwright suite (`tests/e2e/`) runs against the seeded `localloop` PostgreSQL database and covers all eleven flows A–K: homepage/discovery, event detail, registration, login, password reset, successful checkout with fee breakdown, failed/cancelled payments, owner-only QR tickets, exactly-once organizer check-in, and admin/role guards. Both `chromium` and `mobile-chromium` projects pass (70 tests total).
+The Playwright suite (`tests/e2e/`) runs against the seeded `localloop` PostgreSQL database and covers all twelve flows A–L: homepage/discovery, event detail, registration, login, password reset, successful checkout with fee breakdown, failed/cancelled payments, owner-only QR tickets, exactly-once organizer check-in, admin/role guards, and the three role login entrances (customer/organizer/admin). Both `chromium` and `mobile-chromium` projects pass (78 tests total).
 
 Playwright uses the installed system Google Chrome (`channel: 'chrome'`) because this machine cannot reach the Playwright CDN to download bundled Chromium. `playwright.config.ts` starts/reuses the dev server, uses one worker (booking and check-in tests share seeded inventory), and restores any ticket state it consumes.
 

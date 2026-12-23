@@ -46,14 +46,11 @@ export default async function TicketPage({
       </div>
 
       <div className="overflow-hidden rounded-xl border bg-card shadow-sm">
-        <div className="relative h-40">
-          <EventPoster
-            src={`${event.posterUrl}?v=${posterVersion}`}
-            alt={`${event.title} poster`}
-            slug={event.slug}
-            className="h-full w-full object-cover"
-          />
-        </div>
+        <EventPoster
+          src={`${event.posterUrl}?v=${posterVersion}`}
+          alt={`${event.title} poster`}
+          slug={event.slug}
+        />
         <div className="p-6">
           <h2 className="text-xl font-semibold">{event.title}</h2>
           <div className="mt-3 space-y-2 text-sm text-muted-foreground">
